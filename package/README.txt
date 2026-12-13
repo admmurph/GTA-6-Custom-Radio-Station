@@ -141,6 +141,27 @@ Custom downloads songs from your server as you play and fetches the next one
 ahead. Plex has a separate cache in cache\plex. Set its size in plex.txt with
 cache_mb (default 2048 MiB).
 
+Subsonic (Navidrome, Gonic, Airsonic, Ampache, ...)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Works with any server that speaks the Subsonic API, the one players like
+Supersonic, Feishin and DSub connect to. Start the game once, then open
+subsonic.txt in your radio folder. Fill in server= with the address you give
+your player app, for example http://127.0.0.1:4533 for Navidrome on this PC.
+Fill in user= and password=, or apikey= on servers that hand out OpenSubsonic
+API keys. Keep subsonic.txt private.
+
+Choose what to put on the wheel, then restart the game:
+
+- * for all playlists, one source per playlist.
+- library for your whole library as one source.
+- starred for your starred songs.
+- One playlist name per line to include only those playlists.
+
+Songs the mod can't decode (Opus, APE, surround and so on) are converted to MP3
+by the server. Subsonic has its own cache in cache\subsonic, sized with
+cache_mb in subsonic.txt (default 2048 MiB).
+
 CONTROLS
 --------
 

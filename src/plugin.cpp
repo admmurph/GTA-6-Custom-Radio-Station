@@ -39,6 +39,7 @@
 #include "spotify_capture.hpp"
 #include "youtube.hpp"
 #include "plex.hpp"
+#include "subsonic.hpp"
 #include "spotify.hpp"
 #include "level.hpp"
 #include "wheel_hold.hpp"
@@ -891,6 +892,67 @@ PlexSetup load_plex(const std::wstring& path)
     return p;
 }
 
+const char kDefaultSubsonic[] =
+    "# GTA6 Custom Radio - Subsonic server (Navidrome, Gonic, Airsonic, Ampache, LMS, ...)\n"
+    "#\n"
+    "# Plays the music on a server that speaks the Subsonic API (the one players like Supersonic, Feishin\n"
+    "# and DSub connect to) on the Custom station. Fill in server=, user= and password= below, then\n"
+    "# restart the game.\n"
+    "#\n"
+    "# server: the address you give your player app, with its port, e.g. http://192.168.1.20:4533\n"
+    "#   (http://127.0.0.1:4533 when Navidrome runs on this PC). Include the path if the server is\n"
+    "#   under one, e.g. https://example.com/navidrome\n"
+    "# user, password: your account on the server. The password is sent as a salted token, not as\n"
+    "#   itself (unless the server can't check tokens, e.g. for LDAP accounts).\n"
+    "# apikey: instead of user and password, an OpenSubsonic API key, for servers that hand them out.\n"
+    "#   Keep this file to yourself: it lets anyone use your server.\n"
+    "#\n"
+    "# Then the music sources, one per line. Each is a source on Custom:\n"
+    "#   *          every playlist on the server (what you get when no line is given)\n"
+    "#   library    all the music on the server, shuffled\n"
+    "#   starred    your starred (favourite) songs\n"
+    "#   Road Trip  a playlist, by its name\n"
+    "#\n"
+    "# Songs are downloaded from the server as they come up and kept in cache\\subsonic, up to cache_mb MB.\n"
+    "# Lines starting with # are ignored.\n"
+    "\n"
+    "server=\n"
+    "user=\n"
+    "password=\n"
+    "apikey=\n"
+    "cache_mb=2048\n"
+    "\n"
+    "*\n";
+
+struct SubsonicSetup {
+    fm::SubsonicConfig cfg;
+    std::vector<std::string> sources;   // playlist names, "library", "starred", "*"
+    bool on() const { return !cfg.server.empty() && (!cfg.api_key.empty() || !cfg.user.empty()); }
+};
+
+SubsonicSetup load_subsonic(const std::wstring& path)
+{
+    SubsonicSetup p;
+    std::string text;
+    if (!read_text(path, text)) return p;
+    for_each_line(text, [&](const std::string& raw) {
+        const std::string line = trim(raw);
+        if (line.empty() || line[0] == '#' || line[0] == ';') return;
+        const size_t eq = line.find('=');
+        std::string key = eq == std::string::npos ? std::string() : trim(line.substr(0, eq));
+        for (char& c : key) c = (char)tolower((unsigned char)c);
+        const std::string val = eq == std::string::npos ? std::string() : trim(line.substr(eq + 1));
+        if (key == "server") p.cfg.server = val;
+        else if (key == "user" || key == "username") p.cfg.user = val;
+        else if (key == "password") p.cfg.password = val;
+        else if (key == "apikey" || key == "api_key") p.cfg.api_key = val;
+        else if (key == "cache_mb") p.cfg.cache_mb = atoi(val.c_str());
+        else if (std::find(p.sources.begin(), p.sources.end(), line) == p.sources.end()) p.sources.push_back(line);
+    });
+    if (p.sources.empty()) p.sources.push_back("*");
+    return p;
+}
+
 std::vector<fm::Station> load_stations(const std::wstring& path)
 {
     std::vector<fm::Station> out;
@@ -1003,6 +1065,7 @@ std::string g_saved_source;            // legacy name + position for older profi
 std::string g_saved_id, pending_source;
 std::array<std::string,fm::RadioEngine::kMaxStations> source_ids; // game tick owns these
 std::string plex_scope;
+std::string subsonic_scope;
 
 // Persist opaque keys, not network addresses, credentials or link query parameters.
 static std::string source_key(const char* prefix, const std::string& value) {
@@ -1012,6 +1075,7 @@ static std::string source_key(const char* prefix, const std::string& value) {
 }
 static std::string youtube_id(const std::string& url) { return source_key("yt:", youtube_key(url)); }
 static std::string plex_id(const std::string& key) { return plex_scope+source_key("list:",key); }
+static std::string subsonic_id(const std::string& key) { return subsonic_scope+source_key("list:",key); }
 
 int g_saved_station = -1;              // Custom's source (Local Music / stream index)
 bool g_restore_pending = true;         // tune back to Custom after a load
@@ -1541,13 +1605,14 @@ void toggle_repeat()
 
 // Prefer provider identity. Older state files have only a name and index; keep
 // the indexed match when two sources have the same name, never the last match.
-static int initial_source(const std::vector<fm::Station>& stations, bool wait_plex) {
+static int initial_source(const std::vector<fm::Station>& stations, bool wait_plex, bool wait_subsonic=false) {
     pending_source.clear();
     const int n=int(stations.size());
     const bool in_range=g_saved_station>=0 && g_saved_station<n;
     if(!g_saved_id.empty()){
         for(int i=0;i<n;++i) if(source_ids[i]==g_saved_id) return i;
-        if((wait_plex && g_saved_id.starts_with(plex_scope)) || g_saved_id=="local")
+        if((wait_plex && g_saved_id.starts_with(plex_scope)) ||
+           (wait_subsonic && g_saved_id.starts_with(subsonic_scope)) || g_saved_id=="local")
             pending_source=g_saved_id;
     } else {
         if(g_saved_source.empty() && !in_range)return 0;
@@ -1555,7 +1620,7 @@ static int initial_source(const std::vector<fm::Station>& stations, bool wait_pl
             return g_saved_station;
         for(int i=0;i<n;++i)
             if(!g_saved_source.empty() && narrow(stations[i].name)==g_saved_source)return i;
-        if(wait_plex && !g_saved_source.empty())pending_source="legacy:"+g_saved_source;
+        if((wait_plex || wait_subsonic) && !g_saved_source.empty())pending_source="legacy:"+g_saved_source;
         else if(in_range)return g_saved_station;
     }
     // A missing playlist should not implicitly choose an external app.
@@ -1585,7 +1650,7 @@ static void source_arrived(int i,const std::string& id) {
         if(pending_source!=id && pending_source!="legacy:"+narrow(g_engine.station_name(i)))return;
         if(g_engine.select_station(i))remember_source();
     } else if(i==g_engine.station_index() && g_saved_id!=id) {
-        // A named Plex entry was resolved to its permanent server playlist key.
+        // A named Plex or Subsonic entry was resolved to its permanent server playlist key.
         remember_source();
     }
 }
@@ -2036,6 +2101,41 @@ void take_added_plex()
     }
 }
 
+// ---- Subsonic playlists found on the server ("*" in subsonic.txt) ---------------------------------
+std::mutex g_subsonic_added_mu;
+std::vector<PlexAdded> g_subsonic_added;   // read by Subsonic's thread, added to Custom on the next tick
+bool g_subsonic_full_told = false;
+
+void take_added_subsonic()
+{
+    std::vector<PlexAdded> done;
+    {
+        std::lock_guard<std::mutex> lk(g_subsonic_added_mu);
+        done.swap(g_subsonic_added);
+    }
+    for (auto& a : done) {
+        if(a.slot>=0){
+            g_engine.set_tracks(a.slot,std::move(a.tracks));
+            if(!a.key.empty())source_arrived(a.slot,subsonic_id(a.key));
+            continue;
+        }
+        fm::Station s;
+        s.name = widen(a.name.empty() ? std::string("Subsonic") : a.name);
+        s.url = "subsonic:" + a.name;
+        s.youtube = true;
+        const int i = can_add_nonlocal_source() ? g_engine.add_station(s) : -1;
+        if (i < 0) {
+            if (!g_subsonic_full_told) logf("subsonic: Custom has as many music sources as it can take; '%s' and later ones left out", a.name.c_str());
+            g_subsonic_full_told = true;
+            continue;
+        }
+        const size_t n = a.tracks.size();
+        g_engine.set_tracks(i, std::move(a.tracks));
+        source_arrived(i,subsonic_id(a.key));
+        logf("subsonic: '%s' is now a source on Custom (%zu songs)", a.name.c_str(), n);
+    }
+}
+
 void announce()
 {
     const int i = g_engine.station_index();
@@ -2127,6 +2227,7 @@ void VISE_CALL on_tick(void*, double dt)
     check_youtube_txt();
     take_added_youtube();
     take_added_plex();
+    take_added_subsonic();
     // The music folder got its first songs and Custom had no Local Music source: add it.
     if (!g_has_local && g_local_songs.load()) {
         fm::Station local;
@@ -3067,6 +3168,34 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     } else if (!plex.cfg.server.empty() || !plex.cfg.token.empty()) {
         logf("plex: plex.txt needs both server= and token= filled in; Plex is off");
     }
+    // Subsonic: the same, from subsonic.txt ("starred" too).
+    write_text_if_missing(dir + L"\\subsonic.txt", kDefaultSubsonic);
+    SubsonicSetup subsonic = load_subsonic(dir + L"\\subsonic.txt");
+    std::vector<int> subsonic_station;   // per subsonic.sources entry: its station, or -1 ("*")
+    if (subsonic.on()) {
+        auto server=subsonic.cfg.server;
+        while(!server.empty() && server.back()=='/')server.pop_back();
+        if(server.find("://")==std::string::npos)server="http://"+server;
+        subsonic_scope=source_key("subsonic:",server)+":";
+        subsonic.cfg.dir = dir;
+        for (const std::string& w : subsonic.sources) {
+            if (w == "*") { subsonic_station.push_back(-1); continue; }
+            if (stations.size() >= startup_source_limit) {
+                subsonic_station.push_back(-1);
+                continue;
+            }
+            fm::Station s;
+            std::string lw = w;
+            for (char& c : lw) c = (char)tolower((unsigned char)c);
+            s.name = widen(lw == "library" ? std::string("Subsonic Library") : lw == "starred" ? std::string("Starred") : w);
+            s.url = "subsonic:" + w;
+            s.youtube = true;   // songs come in a list, like a YouTube playlist's
+            subsonic_station.push_back((int)stations.size());
+            stations.push_back(std::move(s));
+        }
+    } else if (!subsonic.cfg.server.empty() || !subsonic.cfg.user.empty() || !subsonic.cfg.password.empty()) {
+        logf("subsonic: subsonic.txt needs server= and user= (or apikey=) filled in; Subsonic is off");
+    }
 
     logf("custom-radio: %zu music files, mode=%s, data folder %s", files.size(),
          g_cfg.wheel_mode ? "wheel" : g_cfg.radio_off_mode ? "radio_off" : "hotkey", narrow(dir).c_str());
@@ -3104,9 +3233,13 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         else if(s.url.starts_with("plex:")){
             const auto name=s.url.substr(5);
             source_ids[i]=upper(name)=="LIBRARY"?plex_id("library"):plex_scope+source_key("name:",name);
+        }else if(s.url.starts_with("subsonic:")){
+            const auto name=s.url.substr(9);
+            source_ids[i]=upper(name)=="LIBRARY"?subsonic_id("library"):upper(name)=="STARRED"?subsonic_id("starred")
+                         :subsonic_scope+source_key("name:",name);
         }else source_ids[i]=youtube_id(s.url);
     }
-    const int start=initial_source(stations,plex.on());
+    const int start=initial_source(stations,plex.on(),subsonic.on());
     if(pending_source.empty() && g_saved_id.empty() && !g_saved_source.empty() &&
        narrow(stations[start].name)==g_saved_source)g_saved_id=source_ids[start];
     logf("custom-radio: Custom starts on its last source: %s", narrow(stations[start].name).c_str());
@@ -3152,6 +3285,15 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
             if(slot<0 && t.empty())return;
             std::lock_guard<std::mutex> lk(g_plex_added_mu);
             g_plex_added.push_back({slot,std::move(name),std::move(key),std::move(t)});
+        });
+    }
+    if (subsonic.on()) {
+        fm::subsonic_start(&logf, subsonic.cfg, subsonic.sources, [subsonic_station](int i, std::string name,
+                           std::vector<fm::YtTrack> t,std::string key) {
+            const int slot=i>=0 && i<int(subsonic_station.size())?subsonic_station[i]:-1;
+            if(slot<0 && t.empty())return;
+            std::lock_guard<std::mutex> lk(g_subsonic_added_mu);
+            g_subsonic_added.push_back({slot,std::move(name),std::move(key),std::move(t)});
         });
     }
     g_game_vol = g_cfg.game_radio_volume;
@@ -3205,6 +3347,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     fm::overlay_stop();
     fm::yt_stop();
     fm::plex_stop();
+    fm::subsonic_stop();
     fm::custom_logo_stop();
     fm::radio_objects_uninstall();
     fm::world_mix_uninstall();

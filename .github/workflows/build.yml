@@ -106,6 +106,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/mod/Release/gta6cr_playback_tests.exe "$env:RUNNER_TEMP/playback-$([guid]::NewGuid())"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/mod --config Release --target gta6cr_subsonic_tests --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          build/mod/Release/gta6cr_subsonic_tests.exe tests/data
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Package
         shell: pwsh

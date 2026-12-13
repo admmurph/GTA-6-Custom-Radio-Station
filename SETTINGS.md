@@ -162,6 +162,8 @@ If the game is set to open the radio wheel with a single **press** of D-pad Left
 
 **Plex** is configured in `plex.txt` next to `radio.ini`. It stores the server, access token, playlists/library selection and cache limit. Edit it outside the game and restart to reconnect. The game menu does not display the access token.
 
+**Subsonic** (Navidrome, Gonic, Airsonic, Ampache and other Subsonic API servers) is configured in `subsonic.txt` next to `radio.ini`: server, user and password (or an OpenSubsonic API key), playlists/library/starred selection and cache limit. Edit it outside the game and restart to reconnect.
+
 | Key | Where | Default | What it does |
 | --- | --- | --- | --- |
 | `youtube_auto_download` | INI only | `1` | Downloads missing helper tools for YouTube playback. If disabled, install yt-dlp, Deno and FFmpeg in the mod's tools folder yourself. |

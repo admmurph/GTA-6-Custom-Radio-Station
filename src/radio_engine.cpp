@@ -7,6 +7,7 @@
 
 #include "radio_engine.hpp"
 #include "plex.hpp"
+#include "subsonic.hpp"
 #include "tags.hpp"
 #include "spotify.hpp"
 #include "game_audio.hpp"
@@ -290,25 +291,32 @@ struct YtSource : Source {
     }
 };
 
-// A Plex song: downloaded from the server (the cache usually has it already: it's fetched while the song
-// before it plays), then played like a local file. keep_waiting() false = you switched away meanwhile.
+// A Plex or Subsonic song: downloaded from the server (the cache usually has it already: it's fetched
+// while the song before it plays), then played like a local file. keep_waiting() false = you switched
+// away meanwhile.
 std::unique_ptr<Source> open_file(const std::wstring& path);   // below
 
-std::unique_ptr<Source> open_plex(const YtTrack& t, const std::function<bool()>& keep_waiting)
+bool server_track(const std::string& id) { return plex_track(id) || subsonic_track(id); }
+
+std::unique_ptr<Source> open_server_song(const YtTrack& t, const std::function<bool()>& keep_waiting)
 {
+    const bool sub = subsonic_track(t.id);
+    const auto cached = [&](std::wstring& p) { return sub ? subsonic_cached(t.id, p) : plex_cached(t.id, p); };
+    const auto fetch_now = [&] { sub ? subsonic_fetch_now(t.id) : plex_fetch_now(t.id); };
     std::wstring path;
-    if (!plex_cached(t.id, path)) {
-        plex_fetch_now(t.id);
+    if (!cached(path)) {
+        fetch_now();
         const unsigned long long t0 = GetTickCount64();
-        while (!plex_cached(t.id, path)) {
-            if (!keep_waiting() || plex_failed(t.id) || GetTickCount64() - t0 > 120000) return nullptr;
-            if (!plex_downloading(t.id)) plex_fetch_now(t.id);
+        while (!cached(path)) {
+            if (!keep_waiting() || (sub ? subsonic_failed(t.id) : plex_failed(t.id)) || GetTickCount64() - t0 > 120000)
+                return nullptr;
+            if (!(sub ? subsonic_downloading(t.id) : plex_downloading(t.id))) fetch_now();
             Sleep(50);
         }
     }
     auto s = open_file(path);
     if (!s) return nullptr;
-    // Plex's own song and artist names (what Plex shows), not the file's tags.
+    // The server's own song and artist names (what its apps show), not the file's tags.
     if (!t.title.empty()) {
         s->song = t.title;
         s->artist = t.artist;
@@ -906,7 +914,7 @@ void RadioEngine::set_tracks(int station, std::vector<YtTrack> tracks)
     if (!tracks.empty()) yt_prefetch({tracks[shuffle_ ? (size_t)(GetTickCount64() % tracks.size()) : 0].id});
     std::vector<std::string> ids;
     for (const YtTrack& t : tracks)
-        if (!plex_track(t.id)) ids.push_back(t.id);   // Plex songs are measured as the files they become
+        if (!server_track(t.id)) ids.push_back(t.id);   // Plex and Subsonic songs are measured as the files they become
     if (!ids.empty()) level_note_youtube(ids);
     yt_[station] = std::make_shared<const std::vector<YtTrack>>(std::move(tracks));
 }
@@ -1293,8 +1301,8 @@ void RadioEngine::worker()
                         for (size_t i = cur_pos; i < order.size(); ++i) upcoming.push_back((*tracks)[order[i]].id);
                         yt_preload(narrow(s.name), upcoming);
                     }
-                    if (plex_track(t.id)) {
-                        src = open_plex(t, [&] { return !quit_ && station_gen_.load() == gen && station_.load() == st; });
+                    if (server_track(t.id)) {
+                        src = open_server_song(t, [&] { return !quit_ && station_gen_.load() == gen && station_.load() == st; });
                         if (!src && (quit_ || station_gen_.load() != gen || station_.load() != st)) break;   // you moved on
                     } else {
                         src = open_youtube(t);
@@ -1522,6 +1530,8 @@ void RadioEngine::worker()
             if (stations_[src_station].youtube && played == 0) {
                 log_(stations_[src_station].url.rfind("plex:", 0) == 0
                          ? "custom-radio: [%s] %s didn't play (the file from Plex couldn't be read)"
+                     : stations_[src_station].url.rfind("subsonic:", 0) == 0
+                         ? "custom-radio: [%s] %s didn't play (the file from the Subsonic server couldn't be read)"
                          : "custom-radio: [%s] %s didn't play (YouTube refused it, or it's unavailable)",
                      narrow(stations_[src_station].name).c_str(), src->title.c_str());
                 if (++yt_fails % 5 == 0) {

@@ -1,6 +1,6 @@
 # GTA6 Custom Radio
 
-Add your own station to GTA VI's radio wheel. Play local music, YouTube playlists, Plex or Spotify. With game audio on, you can hear the music coming from your car, muffled through closed doors and fading as you walk away.
+Add your own station to GTA VI's radio wheel. Play local music, YouTube playlists, Plex, a Subsonic server or Spotify. With game audio on, you can hear the music coming from your car, muffled through closed doors and fading as you walk away.
 
 Rename the station, change controls and manage music from the pause menu. Add your own [station logo](#station-logo) with a single image file. Tune in from a car or a speaker, or let other drivers and shops pick Custom too. Custom doesn't add in-game DJ breaks or commercials.
 
@@ -83,6 +83,19 @@ Choose what to put on the wheel, then restart the game:
 - One playlist name per line to include only those playlists.
 
 Custom downloads songs from your server as you play and fetches the next one ahead. Plex has a separate cache in `cache\plex`. Set its size in `plex.txt` with `cache_mb` (default **2048 MiB**).
+
+### Subsonic (Navidrome, Gonic, Airsonic, Ampache, ...)
+
+Works with any server that speaks the Subsonic API, the one players like Supersonic, Feishin and DSub connect to. Start the game once, then open `subsonic.txt` in your [radio folder](#where-your-files-live). Fill in `server=` with the address you give your player app, for example `http://127.0.0.1:4533` for Navidrome on this PC (include the path if the server is under one). Fill in `user=` and `password=`, or `apikey=` on servers that hand out OpenSubsonic API keys. The password is sent as a salted token, not as itself. **Keep `subsonic.txt` private.**
+
+Choose what to put on the wheel, then restart the game:
+
+- `*` for all playlists, one source per playlist.
+- `library` for your whole library as one source.
+- `starred` for your starred songs.
+- One playlist name per line to include only those playlists.
+
+Songs play as they are on the server when the mod can decode them; others (Opus, APE, surround and so on) are converted to MP3 by the server. Subsonic has its own cache in `cache\subsonic`, sized with `cache_mb` in `subsonic.txt` (default **2048 MiB**).
 
 ## Controls
 
@@ -213,7 +226,7 @@ Turn off **Custom Radio** in the launcher but leave the integrated host on. Sele
 
 Larp usually keeps its executable in `bin`. If `vodka.exe` is in the main folder, look for `plugins` right there.
 
-**Back up** `music`, `removed-music`, `radio.ini`, `youtube.txt`, `plex.txt`, `logo.png` and any custom theme files before moving installations.
+**Back up** `music`, `removed-music`, `radio.ini`, `youtube.txt`, `plex.txt`, `subsonic.txt`, `logo.png` and any custom theme files before moving installations.
 
 <details>
 <summary>Free up space or reset saved playback</summary>
@@ -281,7 +294,7 @@ To remove the mod by hand, delete only `plugins\gta6-custom-radio.asi`.
 
 **Save the logs before restarting.** In the radio folder, `radio.log` covers the current run and `radio.log.1` keeps the previous non-empty log. Another restart can replace it. If there's no radio log, send `vise.log` from beside your standalone runner executable.
 
-[Report a problem](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/issues) with your runner, VISE and radio versions, the source, steps and symptoms. For cuts or crackling, include the track and approximate time. For missing or overlapping UI, include a screenshot and HUD size. Remove private details. Never post tokens or `plex.txt`.
+[Report a problem](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/issues) with your runner, VISE and radio versions, the source, steps and symptoms. For cuts or crackling, include the track and approximate time. For missing or overlapping UI, include a screenshot and HUD size. Remove private details. Never post tokens, `plex.txt` or `subsonic.txt`.
 
 ## Known limitations
 
