@@ -82,6 +82,15 @@ bool write_text(uint8_t* str, const std::string& text)
     return true;
 }
 
+// The extra wheel stations' names: label -> a text object of its own (same model as Custom's).
+// g_xmem: per station 0x900 bytes: object at +0, name buffers at +0x100 and +0x500.
+constexpr int kExtraNames = 8;
+constexpr size_t kExtraStride = 0x900;
+uint8_t* g_xmem = nullptr;
+std::atomic<uint32_t> g_xlabel[kExtraNames] = {};
+std::atomic<int> g_xn{0};
+int g_xactive[kExtraNames] = {};
+
 // "Open": the radio wheel asks for this prompt every frame while it is on screen (song bar signal).
 constexpr uint32_t kWheelOpenLabel = 0x6CE078BDu;
 std::atomic<unsigned long long> g_open_ms{0};
@@ -105,6 +114,8 @@ void* __fastcall detour(uint32_t dict, uint32_t hash)
     if (hash == kCustomLabel) {
         if (void* f = g_fake.load()) return f;
     }
+    for (int i = 0, n = g_xn.load(std::memory_order_acquire); i < n; ++i)
+        if (hash && hash == g_xlabel[i].load(std::memory_order_acquire)) return g_xmem + i * kExtraStride;
     if (g_song_ready.load(std::memory_order_acquire)) {
         for (const SongText& s : g_song) {
             if (hash && hash == s.label.load(std::memory_order_acquire)) return g_mem + s.obj;
@@ -335,6 +346,38 @@ bool text_hook_set(const std::string& text)
     if (!write_text(g_mem + kNameBuf[next], text)) return false;
     InterlockedExchange64(reinterpret_cast<volatile LONG64*>(g_mem + 8), (LONG64)(uintptr_t)(g_mem + kNameBuf[next]));
     g_active = next;
+    return true;
+}
+
+bool text_hook_set_station(uint32_t label, const std::string& name)
+{
+    if (!g_fake.load() || !g_kind || !label || label == kCustomLabel || name.empty()) return false;
+    if (!g_xmem) {
+        g_xmem = static_cast<uint8_t*>(VirtualAlloc(nullptr, kExtraNames * kExtraStride, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (!g_xmem) return false;
+    }
+    const int n = g_xn.load();
+    for (int i = 0; i < n; ++i) {
+        if (g_xlabel[i].load() != label) continue;
+        // Renamed: fill the buffer the game is not reading, then switch the pointer (as text_hook_set).
+        uint8_t* obj = g_xmem + i * kExtraStride;
+        const int next = g_xactive[i] ^ 1;
+        uint8_t* buf = obj + 0x100 + next * 0x400;
+        if (!write_text(buf, name)) return false;
+        InterlockedExchange64(reinterpret_cast<volatile LONG64*>(obj + 8), (LONG64)(uintptr_t)buf);
+        g_xactive[i] = next;
+        return true;
+    }
+    if (n >= kExtraNames) return false;
+    uint8_t* obj = g_xmem + n * kExtraStride;
+    memset(obj, 0, kExtraStride);
+    memcpy(obj, g_mem, 0x10);   // vtable + text pointer of Custom's object (a copy of the game's model)
+    if (!write_text(obj + 0x100, name)) return false;
+    const uint64_t sp = (uint64_t)(uintptr_t)(obj + 0x100);
+    memcpy(obj + 8, &sp, 8);
+    g_xactive[n] = 0;
+    g_xlabel[n].store(label, std::memory_order_release);
+    g_xn.store(n + 1, std::memory_order_release);
     return true;
 }
 

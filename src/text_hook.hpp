@@ -23,6 +23,9 @@ bool text_hook_ready();
 // Changes Custom's label text after text_hook_build succeeded (game thread). The game may keep
 // showing the old text until the radio wheel is opened again.
 bool text_hook_set(const std::string& text);
+// An extra wheel station's name: the text the game gets for `label` (up to 8 stations; calling it
+// again with the same label renames it). Needs text_hook_build first. Game thread.
+bool text_hook_set_station(uint32_t label, const std::string& name);
 // The radio wheel's song lines for Custom: sets the text of Custom's song title / artist labels
 // (game thread). An empty string means no label (the game then shows no line).
 bool text_hook_set_song(const std::string& title, const std::string& artist);

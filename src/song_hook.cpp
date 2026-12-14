@@ -79,7 +79,7 @@ bool plays_custom(const uint64_t* entity, uint32_t game_line)
     const uint64_t lo = entity[0], hi = entity[1];
     const bool known = lo == g_veh_lo.load(std::memory_order_relaxed) && hi == g_veh_hi.load(std::memory_order_relaxed);
     (void)game_line;
-    if (g_station_of) return station_of(entity) == kCustomHash;
+    if (g_station_of) return is_mod_station(station_of(entity));
     if (known) return true;
     const int n = g_radio_n.load(std::memory_order_acquire);
     for (int i = 0; i < n && i < kMaxRadios; ++i)

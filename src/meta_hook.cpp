@@ -28,13 +28,20 @@ constexpr uint32_t kTypeRadioStationSettings = 0x36;
 
 using MetaLookupFn = void*(__fastcall*)(void* store, uint32_t hash, uint32_t type);
 MetaLookupFn g_orig = nullptr;
-std::atomic<void*> g_custom_settings{nullptr};
+// Our stations' settings by hash (Custom and the extra wheel stations). A hash is published after its
+// settings pointer, so a reader that finds the hash also finds the pointer.
+std::atomic<void*> g_settings[kMaxWheelStations] = {};
+std::atomic<uint32_t> g_hashes[kMaxWheelStations] = {};
 bool g_installed = false;
 
 void* __fastcall detour(void* store, uint32_t hash, uint32_t type)
 {
-    if (hash == kCustomHash && type == kTypeRadioStationSettings) {
-        if (void* s = g_custom_settings.load()) return s;
+    if (type == kTypeRadioStationSettings && hash) {
+        for (int i = 0; i < kMaxWheelStations; ++i)
+            if (g_hashes[i].load(std::memory_order_acquire) == hash) {
+                if (void* s = g_settings[i].load(std::memory_order_relaxed)) return s;
+                break;
+            }
     }
     return g_orig(store, hash, type);
 }
@@ -84,6 +91,19 @@ bool meta_hook_install(LogFn L)
     return true;
 }
 
-void meta_hook_set_custom_settings(void* settings) { g_custom_settings = settings; }
+void meta_hook_set_settings(uint32_t hash, void* settings)
+{
+    if (!hash || !settings) return;
+    int free = -1;
+    for (int i = 0; i < kMaxWheelStations; ++i) {
+        const uint32_t h = g_hashes[i].load();
+        if (h == hash) { g_settings[i].store(settings); return; }
+        if (!h && free < 0) free = i;
+    }
+    if (free < 0) return;
+    g_settings[free].store(settings);
+    g_hashes[free].store(hash, std::memory_order_release);
+}
+void meta_hook_set_custom_settings(void* settings) { meta_hook_set_settings(kCustomHash, settings); }
 
 } // namespace fm

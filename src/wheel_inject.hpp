@@ -8,7 +8,21 @@ namespace fm {
 
 inline constexpr uint32_t kCustomHash = 0xF60CF1EAu;   // joaat("VIP_RADIO_CUSTOM"), same as PS5
 
-// Adds the Custom station to the radio wheel (no-op if it is already there). Logs every step.
+// Stations this plugin puts on the wheel: slot 0 is Custom, slots 1.. are extra stations (each
+// playing one chosen source). An extra station's hash is also its text label.
+inline constexpr int kMaxWheelStations = 9;
+// Registers an extra station (or updates its label). Returns its slot, or -1 when all slots are taken.
+// It goes on the wheel at the next wheel_inject, also while the game runs.
+int wheel_add_station(uint32_t hash, uint32_t label);
+int wheel_station_count();                 // Custom included
+uint32_t wheel_station_hash(int slot);     // 0 for no such slot
+int wheel_slot_of(uint32_t hash);          // -1 = not one of ours, 0 = Custom (any thread)
+inline bool is_mod_station(uint32_t hash) { return wheel_slot_of(hash) >= 0; }
+int wheel_current_slot();                  // the station the radio object has current, if ours
+void* wheel_station_settings(int slot);    // the station's RadioStationSettings copy, or null
+bool wheel_all_on_wheel();                 // Custom and every extra station are on the wheel
+
+// Adds Custom and the extra stations to the radio wheel (only those not there yet). Logs every step.
 bool wheel_inject(LogFn log);
 bool wheel_custom_on_wheel();
 // 0 = default donor logo, N = use the logo of wheel station N (1-based). Applies on next inject.
