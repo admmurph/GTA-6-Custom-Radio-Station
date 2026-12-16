@@ -143,6 +143,7 @@ struct OverlayState {
     unsigned long long np_ms = 0;  // GetTickCount64() when it should show (0 = never)
     float np_hold_s = 4.0f;        // fully visible this long, then fades out over 0.5 s
     float np_x = 0.0165f, np_y = 0.695f;
+    bool np_corner = false;   // in the lower right corner instead (the pause menu)
     // Controls box (bottom left) while the radio wheel is open: title and (action, buttons) rows.
     bool wheel_open = false;
     bool xbox_names = false;      // button labels: Xbox (LT/RT) instead of PlayStation (L2/R2)

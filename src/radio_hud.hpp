@@ -307,7 +307,7 @@ Cards layout(const OverlayState& s,float sw,float sh,bool controls,bool playing,
         const float ny=std::isfinite(s.np_y)?s.np_y:.695f;
         // Preserve the full-size card. Only shorten unusually long labels
         // that would extend into the active wheel's centre column.
-        const float limit=c.h && nx<.30f ? std::max(em,sw*(.333f-std::max(nx,0.f))-2*pad) : sw*.36f;
+        const float limit=c.h && nx<.30f && !s.np_corner ? std::max(em,sw*(.333f-std::max(nx,0.f))-2*pad) : sw*.36f;
         // The song's picture: a square left of the song lines, as tall as both of them.
         const bool art=!s.np_art.empty();
         const float guess=art?std::round(em*2.6f):0;
@@ -325,6 +325,10 @@ Cards layout(const OverlayState& s,float sw,float sh,bool controls,bool playing,
         n.x=std::clamp(sw*nx,0.f,std::max(0.f,sw-n.w));
         const float preferred=std::clamp(sh*ny-n.h,0.f,std::max(0.f,sh-n.h));
         n.y=obstacles.lift(n.x,preferred,n.w,n.h,clearance);
+        if(s.np_corner){   // the pause menu: lower right, clear of everything (no radar or wheel there)
+            n.x=std::max(0.f,sw*(1-.0165f)-n.w);
+            n.y=std::max(0.f,sh*.93f-n.h);
+        }
         const Bounds legend{c.x,c.y,c.w,c.h};
         if(legend.intersects(n.x,n.y,n.w,n.h))
             n.y=obstacles.lift(n.x,c.y-pad-n.h,n.w,n.h,clearance);

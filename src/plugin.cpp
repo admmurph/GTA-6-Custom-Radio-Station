@@ -183,6 +183,8 @@ struct Config {
     float now_playing_seconds = 4.0f, now_playing_x = 0.0165f, now_playing_y = 0.695f;
     bool now_playing_art = true;                     // the card shows the song's picture
     bool game_font = true;                           // the panels use the game's fonts (else Barlow)
+    bool now_playing_game = true;                    // the card also for the game's own stations
+    bool now_playing_paused = false;                 // the playing song on the pause menu (lower right)
     int  media_slider = 1;                            // which game volume slider is Media (radio)
     bool play_outside = true;                         // keep playing from the car after getting out
     float outside_range = 35.0f;                      // metres until it fades out
@@ -418,6 +420,11 @@ const char kDefaultIni[] =
     "now_playing_art=1\n"
     "; game_font: 1 = the Now Playing card, controls and song bar use the game's own fonts, 0 = Barlow.\n"
     "game_font=1\n"
+    "; now_playing_game: 1 = the card also names the songs of the game's own stations, 0 = only Custom's.\n"
+    "now_playing_game=1\n"
+    "; now_playing_paused: 1 = the pause menu shows the playing song in its lower right corner, 0 = no card\n"
+    ";   while the game is paused.\n"
+    "now_playing_paused=0\n"
     "now_playing_x=0.0165\n"
     "now_playing_y=0.695\n"
     ";\n"
@@ -771,6 +778,8 @@ Config parse_config(const std::string& text)
         else if (k == "NOW_PLAYING") c.now_playing = std::clamp(atoi(v.c_str()), 0, 2);
         else if (k == "NOW_PLAYING_ART") c.now_playing_art = atoi(v.c_str()) != 0;
         else if (k == "GAME_FONT") c.game_font = atoi(v.c_str()) != 0;
+        else if (k == "NOW_PLAYING_GAME") c.now_playing_game = atoi(v.c_str()) != 0;
+        else if (k == "NOW_PLAYING_PAUSED") c.now_playing_paused = atoi(v.c_str()) != 0;
         else if (k == "NOW_PLAYING_SECONDS") c.now_playing_seconds = bounded_setting("now_playing_seconds", v, c.now_playing_seconds);
         else if (k == "NOW_PLAYING_X") c.now_playing_x = (float)atof(v.c_str());
         else if (k == "NOW_PLAYING_Y") c.now_playing_y = (float)atof(v.c_str());
@@ -1352,7 +1361,11 @@ unsigned long long g_np_skip_ms = 0;   // when you last skipped (0 = not waiting
 unsigned long long g_np_card_ms = 0;   // when the card was started
 unsigned g_np_seq = 0;
 std::string g_np_title, g_np_artist;
-bool g_np_ours = false;   // the card shows one of our songs (not a game station's): it can have a picture
+bool g_np_ours = false;
+// The game station the player's radio plays: its song (now_playing_game), for cards and the pause menu.
+uint32_t g_game_song_label = 0;
+unsigned long long g_game_song_poll = 0;
+std::string g_game_song_title, g_game_song_artist;   // the card shows one of our songs (not a game station's): it can have a picture
 unsigned long long g_np_radio_ms = 0;  // the car radio was just turned on: card for its song (0 = not waiting)
 uint32_t g_np_station = 0;             // the station the card last followed (0 = none yet)
 unsigned long long g_np_src_ms = 0;    // Custom's music source was just switched: card for its song
@@ -2949,24 +2962,36 @@ void VISE_CALL on_tick(void*, double dt)
             // "Now playing" card for the song on the radio just turned on: Custom's comes from the engine
             // (below, with the overlay), a game station's from the lines the game has for it. The game may
             // need a moment after the radio comes on; talk, ads or no song for 6 s: no card.
-            if (g_np_radio_ms && on && h != 0 && !fm::is_mod_station(h) && fm::text_hook_ready()) {
-                if (GetTickCount64() - g_np_radio_ms > 6000) {
+            // A game station's song (now_playing_game): read twice a second from the lines the game has
+            // for it; a card when the radio came on or moved to it, and for every new song with
+            // now_playing=2. Kept for the pause menu card too.
+            const bool game_station = on && h != 0 && !fm::is_mod_station(h) && fm::text_hook_ready();
+            if (g_np_radio_ms && !fm::is_mod_station(h) && GetTickCount64() - g_np_radio_ms > 6000) g_np_radio_ms = 0;
+            if (!game_station) {
+                g_game_song_label = 0;
+                if (!on || fm::is_mod_station(h)) { g_game_song_title.clear(); g_game_song_artist.clear(); }
+            } else if (g_cfg.now_playing_game && GetTickCount64() >= g_game_song_poll) {
+                g_game_song_poll = GetTickCount64() + 500;
+                // Our own metadata lookup is not an open wheel.
+                const fm::SongLookupScope lookup;
+                const uint32_t ts = inv.call<uint32_t>(N::AUDIO::_FIND_ENTITY_RADIO_SONG_TEXT, veh);
+                const uint32_t ta = inv.call<uint32_t>(N::AUDIO::_FIND_ENTITY_RADIO_ARTIST_TEXT, veh);
+                const bool changed = ts != g_game_song_label;
+                g_game_song_label = ts;
+                const std::string title = ts ? fm::text_hook_lookup(ts) : std::string();
+                if (changed) {
+                    g_game_song_title = np_cut(title);
+                    g_game_song_artist = np_cut(ta && !title.empty() ? fm::text_hook_lookup(ta) : std::string());
+                }
+                const bool every = g_cfg.now_playing == 2 && changed;
+                if (!title.empty() && g_cfg.now_playing && (g_np_radio_ms || every)) {
+                    g_np_title = g_game_song_title;
+                    g_np_artist = g_game_song_artist;
+                    g_np_ours = false;
+                    g_np_card_ms = GetTickCount64();
                     g_np_radio_ms = 0;
-                } else {
-                    // Our own metadata lookup is not an open wheel.
-                    const fm::SongLookupScope lookup;
-                    const uint32_t ts = inv.call<uint32_t>(N::AUDIO::_FIND_ENTITY_RADIO_SONG_TEXT, veh);
-                    const uint32_t ta = inv.call<uint32_t>(N::AUDIO::_FIND_ENTITY_RADIO_ARTIST_TEXT, veh);
-                    const std::string title = ts ? fm::text_hook_lookup(ts) : std::string();
-                    if (!title.empty()) {
-                        g_np_title = np_cut(title);
-                        g_np_artist = np_cut(ta ? fm::text_hook_lookup(ta) : std::string());
-                        g_np_ours = false;
-                        g_np_card_ms = GetTickCount64();
-                        g_np_radio_ms = 0;
-                        logf("custom-radio: now playing on the radio: %s%s%s", g_np_title.c_str(),
-                             g_np_artist.empty() ? "" : " - ", g_np_artist.c_str());
-                    }
+                    logf("custom-radio: now playing on the radio: %s%s%s", g_np_title.c_str(),
+                         g_np_artist.empty() ? "" : " - ", g_np_artist.c_str());
                 }
             }
             const bool radio_off = !on;
@@ -3434,6 +3459,39 @@ void VISE_CALL on_tick(void*, double dt)
         o.np_hold_s = g_cfg.now_playing_seconds;
         o.np_x = g_cfg.now_playing_x;
         o.np_y = g_cfg.now_playing_y;
+        {
+            // The card's time stops while the game is paused: after the pause it shows for the rest.
+            static unsigned long long paused_at = 0;
+            const unsigned long long now_ms = GetTickCount64();
+            if (g_game_paused && !paused_at) paused_at = now_ms;
+            if (!g_game_paused && paused_at) {
+                if (g_np_card_ms && g_np_card_ms < paused_at) g_np_card_ms += now_ms - paused_at;
+                paused_at = 0;
+            }
+        }
+        if (g_game_paused) {
+            // The pause menu: no card over it; with now_playing_paused the playing song stays in the
+            // lower right corner while it is open.
+            o.np_ms = 0;
+            o.np_art.clear();
+            o.np_art_file.clear();
+            if (g_cfg.now_playing_paused && g_radio_on_last == 1) {
+                if (fm::is_mod_station(g_np_station)) {
+                    const fm::NowPlaying cur = g_engine.now_playing();
+                    if (!cur.text.empty() && cur.station == g_engine.station_index()) {
+                        o.np_title = np_cut(cur.title.empty() ? cur.text : cur.title);
+                        o.np_artist = np_cut(cur.title.empty() ? std::string() : cur.artist);
+                        if (g_cfg.now_playing_art) fm::art_current(o.np_art, o.np_art_file);
+                        o.np_ms = GetTickCount64();
+                    }
+                } else if (g_cfg.now_playing_game && !g_game_song_title.empty()) {
+                    o.np_title = g_game_song_title;
+                    o.np_artist = g_game_song_artist;
+                    o.np_ms = GetTickCount64();
+                }
+                o.np_corner = true;
+            }
+        }
         // A card can start later in this tick than the wheel sample.
         // Track the real session even with Show Controls disabled, including
         // the exit animation, so no radar is inserted under a fading legend.
