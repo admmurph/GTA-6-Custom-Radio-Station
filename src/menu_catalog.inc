@@ -98,6 +98,7 @@
 {"apple_music_boost","Apple Music boost (dB)","Music sources","0","float","",-12,18,false,Tier::advanced,"Adjust Apple Music volume after automatic leveling.","Only affects the desktop app when its audio plays through the game."},
 {"tidal","TIDAL","Music sources","1","bool","",0,0,false,Tier::regular,"Add TIDAL to your music sources.","If TIDAL is selected, turning it off switches to another source."},
 {"tidal_launch","Open TIDAL if closed","Music sources","1","bool","",0,0,false,Tier::advanced,"Open the TIDAL app when its source is selected and no player is open.","This never opens a browser."},
+{"playlist_stations","Playlists on the wheel","Music sources","0","bool","",0,0,true,Tier::regular,"Give each playlist its own radio wheel station, in place of Custom.","Subsonic, Plex and YouTube playlists, up to 8. Libraries, starred songs, your music folder and streaming apps stay off the wheel."},
 {"hide_uninstalled","Hide uninstalled players","Music sources","1","bool","",0,0,false,Tier::regular,"Only offer Spotify or TIDAL when its app is installed.","A source whose app is missing stays hidden, so Custom never offers a player that can't start. Apple Music is not checked."},
 {"speaker_bar_x","Speaker bar x","Wheel & appearance","0.4350","float","",0,1,false,Tier::ini,"Horizontal position of the progress bar on speaker screens."},
 {"speaker_bar_y","Speaker bar y","Wheel & appearance","0.2800","float","",0,1,false,Tier::ini,"Vertical position of the progress bar on speaker screens."},

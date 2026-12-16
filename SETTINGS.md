@@ -183,3 +183,4 @@ If the game is set to open the radio wheel with a single **press** of D-pad Left
 | `tidal` | Settings | `1` | Adds TIDAL to Custom Radio's sources. The desktop app plays through the game like Spotify does (no web player). Changes the source list when saved. |
 | `tidal_launch` | Advanced | `1` | Starts the closed TIDAL desktop app when you request playback. Used the next time you select TIDAL. |
 | `hide_uninstalled` | Settings | `1` | Hides streaming sources whose app is not installed on this PC (Spotify and TIDAL are checked; Apple Music is not). 0 = show every source you enabled. |
+| `playlist_stations` | Settings | `0` | Wheel mode: every Subsonic, Plex and YouTube playlist gets its own station on the radio wheel, in place of Custom (up to 8). Libraries, starred songs, your music folder and streaming apps stay off the wheel, and `wheel-stations.txt` is not used. Playlists found after the game starts are added as they arrive. Requires a game restart. |

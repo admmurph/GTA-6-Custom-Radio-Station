@@ -97,6 +97,10 @@ Choose what to put on the wheel, then restart the game:
 
 Songs play as they are on the server when the mod can decode them; others (Opus, APE, surround and so on) are converted to MP3 by the server. Subsonic has its own cache in `cache\subsonic`, sized with `cache_mb` in `subsonic.txt` (default **2048 MiB**).
 
+### Playlists on the wheel
+
+Turn on **Settings → Music sources → Playlists on the wheel** (`playlist_stations=1` in `radio.ini`) and restart the game. Every Subsonic, Plex and YouTube playlist then gets its own station on the radio wheel, named after the playlist, and Custom leaves the wheel. Up to 8 playlists fit. Libraries, starred songs, your music folder and the streaming apps stay off the wheel. Playlists that load after the game starts (a server's playlists, a YouTube link added in game) are added when they arrive. With the setting off, `wheel-stations.txt` can still put chosen sources on the wheel next to Custom.
+
 ## Controls
 
 These are the defaults for a fresh install (`controls_preset=custom`). Updates keep your existing bindings. The wheel shows your assigned shortcuts. A dash means unassigned. The Custom on/off shortcut and controller shortcuts for when the wheel is closed start unassigned.

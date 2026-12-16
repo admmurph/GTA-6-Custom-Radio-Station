@@ -947,6 +947,16 @@ std::wstring RadioEngine::station_name(int i) const
     return (i >= 0 && i < count()) ? stations_[i].name : L"";
 }
 
+std::string RadioEngine::station_url(int i) const
+{
+    return (i >= 0 && i < count()) ? stations_[i].url : std::string();
+}
+
+bool RadioEngine::station_youtube(int i) const
+{
+    return i >= 0 && i < count() && stations_[i].youtube && !stations_[i].media;
+}
+
 void RadioEngine::publish_title(const std::string& text, const std::string& song, const std::string& artist)
 {
     std::lock_guard<std::mutex> lk(title_mx_);

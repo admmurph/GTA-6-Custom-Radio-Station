@@ -162,6 +162,18 @@ Songs the mod can't decode (Opus, APE, surround and so on) are converted to MP3
 by the server. Subsonic has its own cache in cache\subsonic, sized with
 cache_mb in subsonic.txt (default 2048 MiB).
 
+PLAYLISTS ON THE WHEEL
+~~~~~~~~~~~~~~~~~~~~~~
+
+Turn on Settings > Music sources > Playlists on the wheel (playlist_stations=1
+in radio.ini) and restart the game. Every Subsonic, Plex and YouTube playlist
+then gets its own station on the radio wheel, named after the playlist, and
+Custom leaves the wheel. Up to 8 playlists fit. Libraries, starred songs, your
+music folder and the streaming apps stay off the wheel. Playlists that load
+after the game starts (a server's playlists, a YouTube link added in game) are
+added when they arrive. With the setting off, wheel-stations.txt can still put
+chosen sources on the wheel next to Custom.
+
 CONTROLS
 --------
 

@@ -20,7 +20,9 @@ int wheel_slot_of(uint32_t hash);          // -1 = not one of ours, 0 = Custom (
 inline bool is_mod_station(uint32_t hash) { return wheel_slot_of(hash) >= 0; }
 int wheel_current_slot();                  // the station the radio object has current, if ours
 void* wheel_station_settings(int slot);    // the station's RadioStationSettings copy, or null
-bool wheel_all_on_wheel();                 // Custom and every extra station are on the wheel
+bool wheel_all_on_wheel();                 // Custom (unless hidden) and every extra station are on the wheel
+// Keep Custom off the wheel (playlist_stations): only the extra stations go on it. Set before wheel_inject.
+void wheel_set_custom_hidden(bool hidden);
 
 // Adds Custom and the extra stations to the radio wheel (only those not there yet). Logs every step.
 bool wheel_inject(LogFn log);

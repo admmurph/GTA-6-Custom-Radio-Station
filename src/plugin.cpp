@@ -200,6 +200,7 @@ struct Config {
     bool tidal = true;                                // "TIDAL" source on Custom
     bool tidal_launch = true;                         // start the TIDAL app when its source is selected
     bool hide_uninstalled = true;                     // a source whose app is missing stays hidden (Spotify, TIDAL)
+    bool playlist_stations = false;                   // wheel mode: each playlist its own wheel station, no Custom
     float spotify_boost = 0.0f;                       // dB on top of Spotify's automatic level
     float apple_music_boost = 0.0f;                   // dB on top of Apple Music's automatic level
     float music_boost = 6.0f;                         // dB on Custom heard through the game (game_sound=1)
@@ -237,6 +238,10 @@ const char kDefaultIni[] =
     "mode=wheel\n"
     "; wheel mode: name shown on the radio wheel\n"
     "station_name=Custom\n"
+    "; wheel mode: 1 = every playlist (Subsonic, Plex, YouTube) is its own station on the radio wheel,\n"
+    ";   in place of Custom (up to 8). Libraries, starred songs, your music folder and streaming apps\n"
+    ";   are left out, and wheel-stations.txt is not used. Restart the game after changing it.\n"
+    "playlist_stations=0\n"
     "; 1 = Custom is played by the game's own sound engine (car, speakers, outside: real direction,\n"
     ";     distance, walls). Needs custom-index.lsix next to this file; dj-index.lsix there also keeps\n"
     ";     the DJ quiet on Custom. 0 = the plugin plays it itself (the settings marked [own player]).\n"
@@ -707,6 +712,7 @@ Config parse_config(const std::string& text)
         else if (k == "TIDAL") c.tidal = atoi(v.c_str()) != 0;
         else if (k == "TIDAL_LAUNCH") c.tidal_launch = atoi(v.c_str()) != 0;
         else if (k == "HIDE_UNINSTALLED") c.hide_uninstalled = atoi(v.c_str()) != 0;
+        else if (k == "PLAYLIST_STATIONS") c.playlist_stations = atoi(v.c_str()) != 0;
         else if (k == "YOUTUBE_AUTO_DOWNLOAD") c.yt_auto_download = atoi(v.c_str()) != 0;
         else if (k == "YOUTUBE_AUTO_UPDATE") c.yt_auto_update = atoi(v.c_str()) != 0;
         else if (k == "YOUTUBE_CACHE_MB") c.yt_cache_mb = atoi(v.c_str());
@@ -1975,6 +1981,58 @@ std::string wheel_label(const fm::NowPlaying& np)
 }
 constexpr uint32_t kTemplateLabel = 0xFD094486u;   // a real label, only read as a model
 double g_wheel_retry = 0.0;
+double g_playlist_scan = 0.0;
+
+// Gives an extra station its name on the wheel and a wheel slot (it goes on the wheel at the next
+// wheel_inject). False when every slot is taken.
+static bool register_extra(ExtraStation& x) {
+    const bool named = fm::text_hook_ready() && fm::text_hook_set_station(x.hash, x.name);
+    x.slot = fm::wheel_add_station(x.hash, named ? x.hash : kTemplateLabel);
+    if (x.slot < 0) { logf("custom-radio: wheel station \"%s\" left out (no room)", x.name.c_str()); return false; }
+    logf("custom-radio: wheel station \"%s\" (%08X%s) plays the source \"%s\"", x.name.c_str(), x.hash,
+         named ? "" : ", borrowed name", x.source.c_str());
+    return true;
+}
+
+// playlist_stations: is this source a playlist? Subsonic and Plex playlists and YouTube links are;
+// libraries, starred songs, the music folder and the streaming apps are not.
+static bool playlist_source(int i) {
+    if (g_engine.station_off(i) || g_engine.media_source(i)) return false;
+    const std::string url = g_engine.station_url(i);
+    if (url.empty()) return false;
+    if (url.starts_with("plex:")) return upper(url.substr(5)) != "LIBRARY";
+    if (url.starts_with("subsonic:")) {
+        const std::string name = upper(url.substr(9));
+        return name != "LIBRARY" && name != "STARRED";
+    }
+    return g_engine.station_youtube(i);
+}
+
+// playlist_stations: a wheel station for every playlist on Custom, also for those that arrive later
+// (a server's playlists, a YouTube link added in game). Called about once a second.
+static void add_playlist_stations() {
+    static bool s_full_told = false;
+    for (int i = 0, n = (int)g_engine.station_count(); i < n; ++i) {
+        if (!playlist_source(i)) continue;
+        const std::string name = narrow(g_engine.station_name(i));
+        if (name.empty()) continue;
+        ExtraStation x;
+        x.name = name;
+        x.source = name;
+        x.hash = joaat_text("VIP_RADIO_CUSTOM_" + name);
+        bool have = x.hash == fm::kCustomHash;
+        for (const ExtraStation& o : g_extras)
+            if (o.hash == x.hash || upper(o.source) == upper(name)) have = true;
+        if (have) continue;
+        if ((int)g_extras.size() >= fm::kMaxWheelStations - 1) {
+            if (!s_full_told) logf("custom-radio: the wheel has room for %d playlists; \"%s\" and later ones left out",
+                                   fm::kMaxWheelStations - 1, name.c_str());
+            s_full_told = true;
+            return;
+        }
+        if (register_extra(x)) g_extras.push_back(std::move(x));
+    }
+}
 bool g_active = false;                 // Custom audio currently playing
 vise::NativeHandle g_muted_veh{};      // vehicle whose radio we silenced
 double g_mute_timer = 0.0;
@@ -2459,13 +2517,11 @@ void VISE_CALL on_tick(void*, double dt)
     if (g_cfg.wheel_mode && g_text_state == 2 && !g_extras_registered) {
         // The extra stations from wheel-stations.txt: their names, then their wheel slots.
         g_extras_registered = true;
-        for (ExtraStation& x : g_extras) {
-            const bool named = fm::text_hook_ready() && fm::text_hook_set_station(x.hash, x.name);
-            x.slot = fm::wheel_add_station(x.hash, named ? x.hash : kTemplateLabel);
-            if (x.slot < 0) { logf("custom-radio: wheel station \"%s\" left out (no room)", x.name.c_str()); continue; }
-            logf("custom-radio: wheel station \"%s\" (%08X%s) plays the source \"%s\"", x.name.c_str(), x.hash,
-                 named ? "" : ", borrowed name", x.source.c_str());
-        }
+        for (ExtraStation& x : g_extras) register_extra(x);
+    }
+    if (g_cfg.wheel_mode && g_cfg.playlist_stations && g_text_state == 2 && (g_playlist_scan -= dt) <= 0.0) {
+        g_playlist_scan = 1.0;
+        add_playlist_stations();
     }
     if (g_cfg.wheel_mode && g_text_state == 2 && g_wheel_fails < 5 && g_game_sound_tries == 0) {
         g_wheel_retry -= dt;
@@ -2562,7 +2618,8 @@ void VISE_CALL on_tick(void*, double dt)
             if (g_restore_pending) {
                 if (!g_last_custom) {
                     g_restore_pending = false;
-                } else if (fm::wheel_custom_on_wheel()) {
+                } else if (g_cfg.playlist_stations ? fm::wheel_station_count() > 1 && fm::wheel_all_on_wheel()
+                                                 : fm::wheel_custom_on_wheel()) {
                     g_restore_wait += dt;
                     if (fm::is_mod_station(h)) {
                         g_restore_pending = false;
@@ -3336,7 +3393,13 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
 
     // Extra wheel stations (wheel-stations.txt).
     write_text_if_missing(dir + L"\\wheel-stations.txt", kDefaultWheelStations);
-    if (g_cfg.wheel_mode) g_extras = load_wheel_stations(dir + L"\\wheel-stations.txt");
+    if (g_cfg.wheel_mode && g_cfg.playlist_stations) {
+        fm::wheel_set_custom_hidden(true);
+        logf("custom-radio: playlist_stations=1: every playlist gets its own wheel station and Custom stays off the "
+             "wheel (wheel-stations.txt is not used)");
+    } else if (g_cfg.wheel_mode) {
+        g_extras = load_wheel_stations(dir + L"\\wheel-stations.txt");
+    }
 
     logf("custom-radio: %zu music files, mode=%s, data folder %s", files.size(),
          g_cfg.wheel_mode ? "wheel" : g_cfg.radio_off_mode ? "radio_off" : "hotkey", narrow(dir).c_str());

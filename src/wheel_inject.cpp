@@ -64,6 +64,7 @@ uint32_t g_tpl_alen = 0;
 int g_icon_slot = -1;
 uint8_t* g_tab = nullptr;
 bool g_silence = true;
+bool g_custom_hidden = false;   // playlist_stations: Custom is built but never put on the wheel
 
 // World mix: the genre Custom carries, so passing cars and world radios can pick it (see
 // wheel_set_world_genre). Station +0x380 points at the station's genre object (game metadata type
@@ -376,6 +377,7 @@ void wheel_keep_genre(LogFn L)
 
 void wheel_set_icon_slot(int slot) { g_icon_slot = slot; }
 void wheel_set_silence(bool on) { g_silence = on; }
+void wheel_set_custom_hidden(bool hidden) { g_custom_hidden = hidden; }
 void wheel_set_label(uint32_t label) { g_slot[0].label = label; }
 
 int wheel_add_station(uint32_t hash, uint32_t label)
@@ -433,7 +435,7 @@ bool wheel_all_on_wheel()
     uint64_t list[64] = {};
     if (!rd(g_obj + O_LIST, list, 8ull * wheel)) return false;
     const int n = g_nslots.load();
-    for (int s = 0; s < n; ++s)
+    for (int s = g_custom_hidden ? 1 : 0; s < n; ++s)
         if (!g_slot[s].built || !on_list((uintptr_t)g_slot[s].mem, list, wheel)) return false;
     return true;
 }
@@ -485,6 +487,7 @@ bool wheel_inject(LogFn L)
     int nadd = 0;
     for (int s = 0; s < n; ++s) {
         if (!g_slot[s].built && !build_clone(L, s)) return false;
+        if (s == 0 && g_custom_hidden) continue;   // playlist_stations: built (hooks use it), never on the wheel
         const uintptr_t p = (uintptr_t)g_slot[s].mem;
         if (on_list(p, list, wheel)) continue;
         if (on_list(p, list, count)) {
@@ -497,7 +500,7 @@ bool wheel_inject(LogFn L)
         }
         add[nadd++] = s;
     }
-    if (!nadd) return wheel_custom_on_wheel();
+    if (!nadd) return g_custom_hidden || wheel_custom_on_wheel();
     L("wheel: obj %llx count %u wheel %u", (unsigned long long)g_obj, count, wheel);
     if (count + nadd >= 255) { L("wheel: station list full (%u)", count); return false; }
 

@@ -90,6 +90,9 @@ public:
     int          add_station(Station s);
     static constexpr int kMaxLibraryStations=64, kMaxStations=kMaxLibraryStations+3; // Spotify, Apple Music and TIDAL each have a slot
     std::wstring station_name(int i) const;
+    // A source's link ("plex:<name>", "subsonic:<name>", a YouTube link; empty = local music) and kind.
+    std::string  station_url(int i) const;
+    bool         station_youtube(int i) const;   // its songs come from set_tracks (YouTube, Plex, Subsonic)
     // Takes a source off Custom (or puts it back), e.g. a link removed from youtube.txt while the game
     // runs. Its place stays (indices don't move); switching sources skips it. Taking off the source that
     // plays moves to the next one.
