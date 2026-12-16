@@ -38,5 +38,9 @@ void plex_fetch_now(const std::string& id);                    // download this 
 // A playlist's picture (key as on_list gave it) downloaded into `file`; false when the playlist has
 // none or the download failed. Blocks; not on the game thread.
 bool plex_cover(const std::string& key, const std::wstring& file);
+// A song's album picture: its path on the server ("" = none), and that picture downloaded into `file`
+// (blocks; not on the game thread).
+std::string plex_song_art(const std::string& id);
+bool plex_art(const std::string& art, const std::wstring& file);
 
 } // namespace fm

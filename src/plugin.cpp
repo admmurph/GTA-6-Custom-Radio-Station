@@ -20,6 +20,7 @@
 
 #include "custom_logo.hpp"
 #include "covers.hpp"
+#include "art.hpp"
 #include "radio_engine.hpp"
 #include "wheel_probe.hpp"
 #include "wheel_inject.hpp"
@@ -51,6 +52,7 @@
 #include <xinput.h>
 
 #include <algorithm>
+#include <chrono>
 #include <bitset>
 #include <cmath>
 #include <cstdarg>
@@ -178,6 +180,7 @@ struct Config {
     float vol_bar_seconds = 2.0f;
     int   now_playing = 1;                           // "Now playing" card: 0 off, 1 after a skip, 2 every song
     float now_playing_seconds = 4.0f, now_playing_x = 0.0165f, now_playing_y = 0.695f;
+    bool now_playing_art = true;                     // the card shows the song's picture
     int  media_slider = 1;                            // which game volume slider is Media (radio)
     bool play_outside = true;                         // keep playing from the car after getting out
     float outside_range = 35.0f;                      // metres until it fades out
@@ -406,8 +409,11 @@ const char kDefaultIni[] =
     "; switch stations (any station) or switch Custom's music source, 2 = also every new song on\n"
     "; Custom, 0 = off. now_playing_seconds sets the duration (0.5-10 s).\n"
     "; now_playing_x / now_playing_y = its left edge / bottom edge, fractions of the game window.\n"
+    "; now_playing_art: 1 = the card shows the song's picture (album cover from Subsonic or Plex, the\n"
+    ";   video's thumbnail for YouTube, the picture inside a local file), 0 = text only.\n"
     "now_playing=1\n"
     "now_playing_seconds=4\n"
+    "now_playing_art=1\n"
     "now_playing_x=0.0165\n"
     "now_playing_y=0.695\n"
     ";\n"
@@ -759,6 +765,7 @@ Config parse_config(const std::string& text)
         else if (k == "VOL_BAR_HEIGHT") c.vol_bar_height = (float)atof(v.c_str());
         else if (k == "VOL_BAR_SECONDS") c.vol_bar_seconds = bounded_setting("vol_bar_seconds", v, c.vol_bar_seconds);
         else if (k == "NOW_PLAYING") c.now_playing = std::clamp(atoi(v.c_str()), 0, 2);
+        else if (k == "NOW_PLAYING_ART") c.now_playing_art = atoi(v.c_str()) != 0;
         else if (k == "NOW_PLAYING_SECONDS") c.now_playing_seconds = bounded_setting("now_playing_seconds", v, c.now_playing_seconds);
         else if (k == "NOW_PLAYING_X") c.now_playing_x = (float)atof(v.c_str());
         else if (k == "NOW_PLAYING_Y") c.now_playing_y = (float)atof(v.c_str());
@@ -936,8 +943,17 @@ const char kDefaultSubsonic[] =
     "#   library    all the music on the server, shuffled\n"
     "#   starred    your starred (favourite) songs\n"
     "#   Road Trip  a playlist, by its name\n"
+    "#   genre:Rock         songs of one genre (as the server names it)\n"
+    "#   artist:Bob Marley  an artist's radio: songs like theirs if the server knows similar artists,\n"
+    "#                      else their own\n"
+    "#   random             a random mix of the library\n"
+    "#   newest / frequent / recent / highest\n"
+    "#              songs from the newest, most played, recently played or top rated albums\n"
+    "# Give one a name of your own with Name = ..., e.g.  Island Vibes = genre:Reggae\n"
     "#\n"
     "# Songs are downloaded from the server as they come up and kept in cache\\subsonic, up to cache_mb MB.\n"
+    "# scrobble=1 tells the server what you play: play counts, \"recently played\", and Last.fm or\n"
+    "#   ListenBrainz if the server passes plays on. 0 = the server isn't told.\n"
     "# Lines starting with # are ignored.\n"
     "\n"
     "server=\n"
@@ -945,6 +961,7 @@ const char kDefaultSubsonic[] =
     "password=\n"
     "apikey=\n"
     "cache_mb=2048\n"
+    "scrobble=1\n"
     "\n"
     "*\n";
 
@@ -971,6 +988,7 @@ SubsonicSetup load_subsonic(const std::wstring& path)
         else if (key == "password") p.cfg.password = val;
         else if (key == "apikey" || key == "api_key") p.cfg.api_key = val;
         else if (key == "cache_mb") p.cfg.cache_mb = atoi(val.c_str());
+        else if (key == "scrobble") p.cfg.scrobble = atoi(val.c_str()) != 0;
         else if (std::find(p.sources.begin(), p.sources.end(), line) == p.sources.end()) p.sources.push_back(line);
     });
     if (p.sources.empty()) p.sources.push_back("*");
@@ -1257,6 +1275,7 @@ unsigned long long g_np_skip_ms = 0;   // when you last skipped (0 = not waiting
 unsigned long long g_np_card_ms = 0;   // when the card was started
 unsigned g_np_seq = 0;
 std::string g_np_title, g_np_artist;
+bool g_np_ours = false;   // the card shows one of our songs (not a game station's): it can have a picture
 unsigned long long g_np_radio_ms = 0;  // the car radio was just turned on: card for its song (0 = not waiting)
 uint32_t g_np_station = 0;             // the station the card last followed (0 = none yet)
 unsigned long long g_np_src_ms = 0;    // Custom's music source was just switched: card for its song
@@ -2360,6 +2379,37 @@ std::mutex g_subsonic_added_mu;
 std::vector<PlexAdded> g_subsonic_added;   // read by Subsonic's thread, added to Custom on the next tick
 bool g_subsonic_full_told = false;
 
+// Subsonic plays: "playing now" when a song starts, "played" once it has played half its length or
+// four minutes (the usual scrobbling rule). A song resumed on coming back to its station counts once.
+static void track_plays(double dt) {
+    static double wait = 0.0;
+    if ((wait -= dt) > 0.0) return;
+    wait = 1.0;
+    static unsigned play = 0;
+    static std::string id, last_done;
+    static unsigned long long start = 0, last_done_ms = 0;
+    static bool done = false;
+    const fm::NowPlaying np = g_engine.now_playing();
+    if (np.play == play && id.empty()) return;
+    const auto now = (unsigned long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::system_clock::now().time_since_epoch()).count();
+    if (np.play != play) {
+        play = np.play;
+        id = fm::subsonic_track(np.id) ? np.id : std::string();
+        if (id.empty()) return;
+        start = now - (unsigned long long)(np.pos_s * 1000.0);
+        done = id == last_done && now < last_done_ms + (unsigned long long)((np.len_s + 120.0) * 1000.0);
+        if (!done) fm::subsonic_scrobble(id, start, false);
+    }
+    if (done || np.id != id || np.len_s < 30.0) return;
+    if (np.pos_s >= std::min(np.len_s / 2.0, 240.0)) {
+        fm::subsonic_scrobble(id, start, true);
+        done = true;
+        last_done = id;
+        last_done_ms = now;
+    }
+}
+
 void take_added_subsonic()
 {
     std::vector<PlexAdded> done;
@@ -2373,9 +2423,19 @@ void take_added_subsonic()
             if(!a.key.empty()){ source_arrived(a.slot,subsonic_id(a.key)); g_cover_keys[a.slot]="subsonic:"+a.key; }
             continue;
         }
+        // Already a source (subsonic.txt was reloaded): give it the new list.
+        const std::string url = "subsonic:" + fm::subsonic_source_body(a.name);
+        int have = -1;
+        for (int k = 0, n = (int)g_engine.station_count(); k < n && have < 0; ++k)
+            if (upper(g_engine.station_url(k)) == upper(url)) have = k;
+        if (have >= 0) {
+            g_engine.set_tracks(have, std::move(a.tracks));
+            if (!a.key.empty()) { source_arrived(have, subsonic_id(a.key)); g_cover_keys[have] = "subsonic:" + a.key; }
+            continue;
+        }
         fm::Station s;
-        s.name = widen(a.name.empty() ? std::string("Subsonic") : a.name);
-        s.url = "subsonic:" + a.name;
+        s.name = widen(a.name.empty() ? std::string("Subsonic") : fm::subsonic_source_name(a.name));
+        s.url = url;
         s.youtube = true;
         const int i = can_add_nonlocal_source() ? g_engine.add_station(s) : -1;
         if (i < 0) {
@@ -2390,6 +2450,70 @@ void take_added_subsonic()
         logf("subsonic: '%s' is now a source on Custom (%zu songs)", a.name.c_str(), n);
     }
 }
+
+// subsonic.txt edited while the game runs: Subsonic starts again with it (no restart needed). Its new
+// sources are added to Custom as they arrive. Runs on a thread of its own: stopping waits for requests.
+unsigned long long g_subsonic_txt_time = 0, g_subsonic_txt_check = 0;
+std::string g_subsonic_txt_seen;   // the settings Subsonic runs with, to skip saves that change nothing
+std::thread g_subsonic_restart;
+std::string subsonic_fingerprint(const SubsonicSetup& p)
+{
+    std::string f = p.cfg.server + "\n" + p.cfg.user + "\n" + p.cfg.password + "\n" + p.cfg.api_key + "\n" +
+                    std::to_string(p.cfg.scrobble) + "\n";
+    for (const auto& w : p.sources) f += w + "\n";
+    return f;
+}
+void check_subsonic_txt()
+{
+    const unsigned long long now = GetTickCount64();
+    if (now < g_subsonic_txt_check || g_data_dir.empty()) return;
+    g_subsonic_txt_check = now + 2000;
+    const unsigned long long t = file_time(g_data_dir + L"\\subsonic.txt");
+    if (!t || t == g_subsonic_txt_time) return;
+    g_subsonic_txt_time = t;
+    SubsonicSetup p = load_subsonic(g_data_dir + L"\\subsonic.txt");
+    const std::string f = subsonic_fingerprint(p);
+    if (f == g_subsonic_txt_seen) return;
+    g_subsonic_txt_seen = f;
+    if (g_subsonic_restart.joinable()) g_subsonic_restart.join();
+    if (!p.on()) {
+        logf("subsonic: subsonic.txt changed; it needs server= and user= (or apikey=) to connect");
+        g_subsonic_restart = std::thread([] { fm::subsonic_stop(); });
+        return;
+    }
+    auto server = p.cfg.server;
+    while (!server.empty() && server.back() == '/') server.pop_back();
+    if (server.find("://") == std::string::npos) server = "http://" + server;
+    subsonic_scope = source_key("subsonic:", server) + ":";
+    p.cfg.dir = g_data_dir;
+    logf("subsonic: subsonic.txt changed; connecting again");
+    note("Subsonic: connecting...");
+    g_subsonic_restart = std::thread([p] {
+        fm::subsonic_stop();
+        // Every list comes back through the "added" path, which finds sources Custom has already.
+        fm::subsonic_start(&logf, p.cfg, p.sources, [](int, std::string name, std::vector<fm::YtTrack> t, std::string key) {
+            if (t.empty()) return;
+            std::lock_guard<std::mutex> lk(g_subsonic_added_mu);
+            g_subsonic_added.push_back({-1, std::move(name), std::move(key), std::move(t)});
+        });
+    });
+}
+
+// Subsonic's connection, told once on screen when it changes (failures, and the first success).
+void tell_subsonic_status()
+{
+    static unsigned seen = 0;
+    static bool told_ok = false;
+    unsigned n = 0;
+    const std::string s = fm::subsonic_status(n);
+    if (n == seen || s.empty()) return;
+    seen = n;
+    const bool ok = s.rfind("Subsonic: connected, ", 0) == 0 && s.find("no music") == std::string::npos;
+    if (ok && told_ok) return;
+    told_ok = told_ok || ok;
+    note(s);
+}
+
 
 void announce()
 {
@@ -2548,6 +2672,8 @@ void VISE_CALL on_tick(void*, double dt)
     const bool k_shuffle = (g_keys.pressed(g_cfg.key_shuffle, focused) || pad_combo(g_cfg.pad_shuffle)) && input;
     const bool k_repeat = (g_keys.pressed(g_cfg.key_repeat, focused) || pad_combo(g_cfg.pad_repeat)) && input;
     check_youtube_txt();
+    check_subsonic_txt();
+    tell_subsonic_status();
     take_added_youtube();
     take_added_plex();
     take_added_subsonic();
@@ -2657,6 +2783,7 @@ void VISE_CALL on_tick(void*, double dt)
         }
     }
     fm::song_hook_report(&logf);
+    track_plays(dt);
 
     // Game sound not hooked at startup (the game may not be fully loaded yet): try again once a second.
     if (g_game_sound_tries > 0 && (g_game_sound_retry -= dt) <= 0.0) {
@@ -2756,6 +2883,7 @@ void VISE_CALL on_tick(void*, double dt)
                     if (!title.empty()) {
                         g_np_title = np_cut(title);
                         g_np_artist = np_cut(ta ? fm::text_hook_lookup(ta) : std::string());
+                        g_np_ours = false;
                         g_np_card_ms = GetTickCount64();
                         g_np_radio_ms = 0;
                         logf("custom-radio: now playing on the radio: %s%s%s", g_np_title.c_str(),
@@ -3170,7 +3298,7 @@ void VISE_CALL on_tick(void*, double dt)
                 g_np_skip_ms = 0;
                 const bool want = g_cfg.now_playing == 2 ? g_custom_live : (g_cfg.now_playing == 1 && skipped);
                 if (want && !cur.text.empty()) {
-                    g_np_title = np_cut(cur.title.empty() ? cur.text : cur.title);
+                    g_np_title = np_cut(cur.title.empty() ? cur.text : cur.title); g_np_ours = true;
                     g_np_artist = np_cut(cur.title.empty() ? std::string() : cur.artist);
                     g_np_card_ms = now;
                 }
@@ -3180,7 +3308,7 @@ void VISE_CALL on_tick(void*, double dt)
         if (g_np_radio_ms && fm::is_mod_station(g_last_station_hash)) {
             const fm::NowPlaying cur = g_engine.now_playing();
             if (!cur.text.empty()) {
-                g_np_title = np_cut(cur.title.empty() ? cur.text : cur.title);
+                g_np_title = np_cut(cur.title.empty() ? cur.text : cur.title); g_np_ours = true;
                 g_np_artist = np_cut(cur.title.empty() ? std::string() : cur.artist);
                 g_np_card_ms = GetTickCount64();
                 g_np_radio_ms = 0;
@@ -3194,12 +3322,31 @@ void VISE_CALL on_tick(void*, double dt)
             const unsigned seq = g_engine.now_playing_seq();
             const fm::NowPlaying cur = g_engine.now_playing();
             if (seq != g_np_src_seq && !cur.text.empty()) {
-                g_np_title = np_cut(cur.title.empty() ? cur.text : cur.title);
+                g_np_title = np_cut(cur.title.empty() ? cur.text : cur.title); g_np_ours = true;
                 g_np_artist = np_cut(cur.title.empty() ? std::string() : cur.artist);
                 g_np_card_ms = GetTickCount64();
                 g_np_src_ms = 0;
             } else if (GetTickCount64() - g_np_src_ms > 20000) {
                 g_np_src_ms = 0;
+            }
+        }
+        // The song's picture: asked for whenever a song starts, shown on cards about our songs.
+        {
+            static unsigned art_play = ~0u;
+            const fm::NowPlaying cur = g_engine.now_playing();
+            if (g_cfg.now_playing_art && cur.play != art_play) {
+                art_play = cur.play;
+                fm::art_want(cur.id, cur.file);
+            }
+        }
+        o.np_art.clear();
+        o.np_art_file.clear();
+        if (g_cfg.now_playing_art && g_np_ours) {
+            o.np_art = fm::art_current();
+            if (!o.np_art.empty()) {
+                std::wstring f = widen(o.np_art);
+                std::replace(f.begin(), f.end(), L'/', L'\\');
+                o.np_art_file = g_data_dir + L"\\" + f;
             }
         }
         o.np_title = g_np_title;
@@ -3493,7 +3640,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     std::vector<std::string> yt_urls;
     std::vector<int> yt_station;
     g_data_dir = dir;
+    fm::art_start(&logf, dir);   // the Now Playing card's song pictures
     g_yt_txt_time = file_time(dir + L"\\youtube.txt");
+    g_subsonic_txt_time = file_time(dir + L"\\subsonic.txt");
     const auto startup_source_limit = library_slot_limit();
     for (auto& s : load_youtube(dir + L"\\youtube.txt")) {
         if (stations.size() >= startup_source_limit) break;
@@ -3537,6 +3686,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     // Subsonic: the same, from subsonic.txt ("starred" too).
     write_text_if_missing(dir + L"\\subsonic.txt", kDefaultSubsonic);
     SubsonicSetup subsonic = load_subsonic(dir + L"\\subsonic.txt");
+    g_subsonic_txt_seen = subsonic_fingerprint(subsonic);
     std::vector<int> subsonic_station;   // per subsonic.sources entry: its station, or -1 ("*")
     if (subsonic.on()) {
         auto server=subsonic.cfg.server;
@@ -3551,10 +3701,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
                 continue;
             }
             fm::Station s;
-            std::string lw = w;
-            for (char& c : lw) c = (char)tolower((unsigned char)c);
-            s.name = widen(lw == "library" ? std::string("Subsonic Library") : lw == "starred" ? std::string("Starred") : w);
-            s.url = "subsonic:" + w;
+            s.name = widen(fm::subsonic_source_name(w));
+            s.url = "subsonic:" + fm::subsonic_source_body(w);
             s.youtube = true;   // songs come in a list, like a YouTube playlist's
             subsonic_station.push_back((int)stations.size());
             stations.push_back(std::move(s));
@@ -3724,8 +3872,10 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     fm::overlay_stop();
     fm::yt_stop();
     fm::plex_stop();
+    if (g_subsonic_restart.joinable()) g_subsonic_restart.join();
     fm::subsonic_stop();
     fm::covers_stop();
+    fm::art_stop();
     fm::custom_logo_stop();
     fm::radio_objects_uninstall();
     fm::world_mix_uninstall();

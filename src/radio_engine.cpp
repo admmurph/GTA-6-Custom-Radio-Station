@@ -91,6 +91,8 @@ struct Source {
     std::string title;          // now-playing text (stream metadata or file name)
     std::string song;           // title alone (tag title, or the file name)
     std::string artist;         // artist tag; empty when unknown
+    std::string track_id;       // id on its server or YouTube; empty for files and streams
+    std::wstring file_path;     // the file it plays from (empty for streams)
     bool title_changed = false;
     // Returns frames written (interleaved s16). 0 = end of source / error.
     virtual size_t read(int16_t* out, size_t frames) = 0;
@@ -350,6 +352,7 @@ std::unique_ptr<Source> open_file(const std::wstring& path)
     const bool built_in = !dynamic_cast<Mp4File*>(s.get());
     if (!s || s->channels == 0 || s->channels > 2 || s->rate == 0)
         return nullptr;
+    s->file_path = path;
     const size_t slash = path.find_last_of(L"\\/");
     std::wstring name = slash == std::wstring::npos ? path : path.substr(slash + 1);
     const size_t dot = name.find_last_of(L'.');
@@ -968,6 +971,15 @@ void RadioEngine::publish_title(const std::string& text, const std::string& song
     title_seq_++;
 }
 
+void RadioEngine::publish_song(const std::string& id, const std::wstring& file)
+{
+    std::lock_guard<std::mutex> lk(title_mx_);
+    np_.id = id;
+    np_.file = id.empty() ? file : std::wstring();
+    ++np_.play;
+    title_seq_++;
+}
+
 NowPlaying RadioEngine::now_playing() const
 {
     NowPlaying n;
@@ -1323,6 +1335,7 @@ void RadioEngine::worker()
                         src = open_youtube(t);
                     }
                     if (!src) { log_("custom-radio: skipped %s (couldn't play it)", t.title.c_str()); continue; }
+                    src->track_id = t.id;
                     np_len_ = src->length();
                     np_rate_ = src->rate;
                     np_pos_ = 0;
@@ -1410,6 +1423,7 @@ void RadioEngine::worker()
             log_("custom-radio: [%s] %s", narrow(s.name).c_str(), src->title.c_str());
             src->title_changed = false;
             publish_title(src->title, src->song, src->artist);
+            publish_song(src->track_id, src->file_path);
             // Through the game the PC's sound device isn't needed: a device that can't open doesn't stop Custom.
             if (!out.matches(2, src->rate) && !out.open(2, src->rate) && !game_feed_.load()) {
                 log_("custom-radio: could not open audio output (%u Hz, %u ch)", src->rate, src->channels);

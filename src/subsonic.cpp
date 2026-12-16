@@ -43,7 +43,7 @@ LogFn g_log = nullptr;
 SubsonicConfig g_cfg;
 std::wstring g_cache;
 std::atomic<bool> g_quit{false};
-std::thread g_lister, g_loader;
+std::thread g_lister, g_loader, g_scrobbler;
 
 enum class Auth { key, token, hex };
 std::atomic<Auth> g_auth{Auth::token};
@@ -53,11 +53,14 @@ struct Info {
     std::string sid;     // the song's id on the server
     std::string ext;     // ".mp3", ".flac", ... ; empty = have the server convert it to MP3
     std::string title;
+    std::string cover;   // its cover art id (the album's, usually)
 };
 std::mutex g_mu;
 std::condition_variable g_cv;
 std::map<std::string, Info> g_info;   // by track id
 std::deque<std::string> g_queue;      // songs waiting to be downloaded
+struct Scrobble { std::string sid; unsigned long long time_ms; bool played; };
+std::deque<Scrobble> g_scrobbles;      // plays to tell the server about (under g_mu)
 std::string g_loading;                // the song being downloaded right now
 std::string g_now;                    // the song that should play now (subsonic_fetch_now)
 std::set<std::string> g_failed;
@@ -77,6 +80,24 @@ std::string lower(std::string s)
 {
     for (char& c : s) c = (char)tolower((unsigned char)c);
     return s;
+}
+
+std::string trim_copy(std::string s)
+{
+    while (!s.empty() && isspace((unsigned char)s.back())) s.pop_back();
+    size_t k = 0;
+    while (k < s.size() && isspace((unsigned char)s[k])) ++k;
+    return s.substr(k);
+}
+
+// A source line's kind of source, for "Name = kind" lines (lower case; "" = not a known kind).
+bool known_kind(const std::string& body)
+{
+    std::string l = body;
+    for (char& c : l) c = (char)tolower((unsigned char)c);
+    return l == "library" || l == "starred" || l == "random" || l == "newest" || l == "frequent" || l == "recent" ||
+           l == "highest" || (l.rfind("genre:", 0) == 0 && !trim_copy(l.substr(6)).empty()) ||
+           (l.rfind("artist:", 0) == 0 && !trim_copy(l.substr(7)).empty());
 }
 
 std::string url_encode(const std::string& s)
@@ -255,6 +276,17 @@ bool call(const char* name, const std::string& params, Answer& a)
     return true;
 }
 
+// What a player should hear about the connection, in a few words (under g_mu); see subsonic_status.
+std::string g_status;
+unsigned g_status_n = 0;
+void set_status(std::string s)
+{
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (s == g_status) return;
+    g_status = std::move(s);
+    ++g_status_n;
+}
+
 bool reach_server(bool first)
 {
     Answer a;
@@ -267,6 +299,12 @@ bool reach_server(bool first)
         if (call("ping", {}, b)) return true;
         a = std::move(b);
     }
+    set_status(a.code == 40   ? "Subsonic: wrong user name or password (subsonic.txt)"
+               : a.code == 42 ? "Subsonic: the server takes no API keys; use user and password"
+               : a.code == 44 ? "Subsonic: the server refused the API key (subsonic.txt)"
+               : a.code       ? "Subsonic: the server answered an error; see radio.log"
+               : a.http       ? "Subsonic: no Subsonic server at that address (subsonic.txt)"
+                              : "Subsonic: can't reach the server; is it running?");
     if (!first) return false;
     if (a.code == 40)
         L("subsonic: the server refused the user name or password (error 40): check user= and password= in subsonic.txt");
@@ -337,6 +375,7 @@ std::vector<YtTrack> tracks_from(const std::vector<const Json*>& songs)
         t.artist = m->s("artist");
         t.duration = m->n("duration");   // seconds
         info.title = t.artist.empty() ? t.title : t.artist + " - " + t.title;
+        info.cover = text(*m, "coverArt");
         g_info[t.id] = std::move(info);
         out.push_back(std::move(t));
     }
@@ -399,6 +438,87 @@ std::vector<YtTrack> starred_tracks()
     return t;
 }
 
+// Songs from the albums of one of the server's album lists (newest, frequent, recent, highest).
+std::vector<YtTrack> album_list_tracks(const std::string& type, int albums)
+{
+    std::vector<YtTrack> all;
+    Answer a;
+    if (!call("getAlbumList2", "type=" + type + "&size=" + std::to_string(albums), a)) return all;
+    for (const Json* al : items(a.resp->get("albumList2"), "album")) {
+        if (g_quit) break;
+        Answer b;
+        if (!call("getAlbum", "id=" + url_encode(text(*al, "id")), b)) continue;
+        auto t = tracks_from(items(b.resp->get("album"), "song"));
+        all.insert(all.end(), std::make_move_iterator(t.begin()), std::make_move_iterator(t.end()));
+    }
+    return all;
+}
+
+std::vector<YtTrack> genre_tracks(const std::string& genre)
+{
+    std::vector<YtTrack> all;
+    for (int offset = 0; !g_quit && all.size() < 5000; offset += 500) {
+        Answer a;
+        if (!call("getSongsByGenre", "genre=" + url_encode(genre) + "&count=500&offset=" + std::to_string(offset), a)) break;
+        auto t = tracks_from(items(a.resp->get("songsByGenre"), "song"));
+        const size_t n = t.size();
+        all.insert(all.end(), std::make_move_iterator(t.begin()), std::make_move_iterator(t.end()));
+        if (n < 500) break;
+    }
+    return all;
+}
+
+// An artist's radio: songs like theirs (the server's similar songs, which need it to know about
+// similar artists, e.g. through Last.fm), else their own songs.
+std::vector<YtTrack> artist_tracks(const std::string& name)
+{
+    Answer a;
+    if (!call("search3", "query=" + url_encode(name) + "&artistCount=5&albumCount=0&songCount=0", a)) return {};
+    std::string id;
+    for (const Json* ar : items(a.resp->get("searchResult3"), "artist"))
+        if (lower(ar->s("name")) == lower(name) || id.empty()) id = text(*ar, "id");
+    if (id.empty()) {
+        L("subsonic: no artist named '%s' on the server", name.c_str());
+        return {};
+    }
+    std::vector<YtTrack> all;
+    Answer s;
+    if (call("getSimilarSongs2", "id=" + url_encode(id) + "&count=200", s))
+        all = tracks_from(items(s.resp->get("similarSongs2"), "song"));
+    if (all.size() < 20) {
+        Answer b;
+        if (call("getArtist", "id=" + url_encode(id), b))
+            for (const Json* al : items(b.resp->get("artist"), "album")) {
+                if (g_quit) break;
+                Answer c;
+                if (!call("getAlbum", "id=" + url_encode(text(*al, "id")), c)) continue;
+                auto t = tracks_from(items(c.resp->get("album"), "song"));
+                all.insert(all.end(), std::make_move_iterator(t.begin()), std::make_move_iterator(t.end()));
+            }
+    }
+    return all;
+}
+
+// The songs of a source line that isn't a playlist (library and starred aside); false = not one.
+bool special_tracks(const std::string& body, std::vector<YtTrack>& out)
+{
+    const std::string l = lower(body);
+    if (!known_kind(body)) return false;
+    if (l == "random") {
+        Answer a;
+        if (call("getRandomSongs", "size=500", a)) out = tracks_from(items(a.resp->get("randomSongs"), "song"));
+    } else if (l == "newest" || l == "frequent" || l == "recent" || l == "highest") {
+        out = album_list_tracks(l, 60);
+    } else if (l.rfind("genre:", 0) == 0) {
+        out = genre_tracks(trim_copy(body.substr(6)));
+    } else if (l.rfind("artist:", 0) == 0) {
+        out = artist_tracks(trim_copy(body.substr(7)));
+    } else {
+        return false;
+    }
+    return true;
+}
+
 struct Playlist { std::string name, key; };
 std::map<std::string, std::string> g_covers;   // playlist key -> its cover art id (under g_mu)
 
@@ -431,6 +551,11 @@ void lister(std::vector<std::string> wanted, std::function<void(int, std::string
         for (int i = 0; i < 300 && !g_quit; ++i) Sleep(100);
     if (g_quit) return;
     L("subsonic: connected to %s", g_cfg.server.c_str());
+    size_t songs = 0, sources = 0;
+    auto counted = [&](int i, std::string name, std::vector<YtTrack> t, std::string key) {
+        if (!t.empty()) { ++sources; songs += t.size(); }
+        on_list(i, std::move(name), std::move(t), std::move(key));
+    };
     std::vector<Playlist> lists;
     bool have_lists = false;
     std::set<std::string> named;   // playlists asked for by name: "*" leaves them out
@@ -438,12 +563,17 @@ void lister(std::vector<std::string> wanted, std::function<void(int, std::string
         if (w != "*" && lower(w) != "library" && lower(w) != "starred") named.insert(lower(w));
     for (size_t i = 0; i < wanted.size() && !g_quit; ++i) {
         const std::string& w = wanted[i];
-        if (lower(w) == "library") {
-            on_list((int)i, w, library_tracks(), "library");
+        if (std::vector<YtTrack> t; special_tracks(subsonic_source_body(w), t)) {
+            L("subsonic: %s: %zu song(s)", subsonic_source_name(w).c_str(), t.size());
+            counted((int)i, w, std::move(t), lower(subsonic_source_body(w)));
             continue;
         }
-        if (lower(w) == "starred") {
-            on_list((int)i, w, starred_tracks(), "starred");
+        if (lower(subsonic_source_body(w)) == "library") {
+            counted((int)i, w, library_tracks(), "library");
+            continue;
+        }
+        if (lower(subsonic_source_body(w)) == "starred") {
+            counted((int)i, w, starred_tracks(), "starred");
             continue;
         }
         if (!have_lists) {
@@ -456,20 +586,23 @@ void lister(std::vector<std::string> wanted, std::function<void(int, std::string
                 if (named.count(lower(p.name)) || g_quit) continue;
                 auto t = playlist_tracks(p);
                 L("subsonic: playlist '%s': %zu song(s)", p.name.c_str(), t.size());
-                if (!t.empty()) on_list(-1, p.name, std::move(t), p.key);
+                if (!t.empty()) counted(-1, p.name, std::move(t), p.key);
             }
             continue;
         }
         const auto it = std::find_if(lists.begin(), lists.end(), [&](const Playlist& p) { return lower(p.name) == lower(w); });
         if (it == lists.end()) {
             L("subsonic: there's no playlist named '%s' on the server", w.c_str());
-            on_list((int)i, w, {}, {});
+            counted((int)i, w, {}, {});
             continue;
         }
         auto t = playlist_tracks(*it);
         L("subsonic: playlist '%s': %zu song(s)", it->name.c_str(), t.size());
-        on_list((int)i, w, std::move(t), it->key);
+        counted((int)i, w, std::move(t), it->key);
     }
+    set_status(sources ? "Subsonic: connected, " + std::to_string(sources) + (sources == 1 ? " source, " : " sources, ") +
+                             std::to_string(songs) + " songs"
+                       : "Subsonic: connected, but no music found; see radio.log");
 }
 
 // ---- song cache -----------------------------------------------------------------------------
@@ -604,6 +737,47 @@ void loader()
 
 } // namespace
 
+namespace {
+// Tells the server what plays (its "now playing" list) and what was played (play counts, "recently
+// played", and Last.fm / ListenBrainz when the server passes plays on).
+void scrobbler()
+{
+    bool told = false;
+    for (;;) {
+        Scrobble s;
+        {
+            std::unique_lock<std::mutex> lk(g_mu);
+            g_cv.wait(lk, [] { return g_quit || !g_scrobbles.empty(); });
+            if (g_quit) return;
+            s = g_scrobbles.front();
+            g_scrobbles.pop_front();
+        }
+        Answer a;
+        const bool ok = call("scrobble", "id=" + url_encode(s.sid) + "&time=" + std::to_string(s.time_ms) +
+                                         "&submission=" + (s.played ? "true" : "false"), a);
+        if (!ok && !told) {
+            L("subsonic: the server didn't take a play (HTTP %lu%s%s); plays aren't recorded on it", a.http,
+              a.message.empty() ? "" : ": ", a.message.c_str());
+            told = true;
+        } else if (ok && s.played && !told) {
+            L("subsonic: plays are recorded on the server");
+            told = true;
+        }
+    }
+}
+} // namespace
+
+void subsonic_scrobble(const std::string& id, unsigned long long time_ms, bool played)
+{
+    if (!subsonic_track(id) || g_cfg.server.empty()) return;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (g_quit || !g_scrobbler.joinable() || g_scrobbles.size() > 50) return;
+        g_scrobbles.push_back({id.substr(4), time_ms, played});
+    }
+    g_cv.notify_all();
+}
+
 void subsonic_start(LogFn log, const SubsonicConfig& cfg, std::vector<std::string> wanted,
                     std::function<void(int, std::string, std::vector<YtTrack>, std::string)> on_list)
 {
@@ -630,6 +804,7 @@ void subsonic_start(LogFn log, const SubsonicConfig& cfg, std::vector<std::strin
     L("subsonic: server %s, %zu source(s) asked for in subsonic.txt", g_cfg.server.c_str(), wanted.size());
     g_loader = std::thread(loader);
     g_lister = std::thread(lister, std::move(wanted), std::move(on_list));
+    if (cfg.scrobble) g_scrobbler = std::thread(scrobbler);
 }
 
 void subsonic_stop()
@@ -641,6 +816,38 @@ void subsonic_stop()
     g_cv.notify_all();
     if (g_lister.joinable()) g_lister.join();
     if (g_loader.joinable()) g_loader.join();
+    if (g_scrobbler.joinable()) g_scrobbler.join();
+}
+
+std::string subsonic_source_body(const std::string& line)
+{
+    const size_t eq = line.find('=');
+    if (eq != std::string::npos) {
+        const std::string right = trim_copy(line.substr(eq + 1));
+        if (known_kind(right)) return right;
+    }
+    return trim_copy(line);
+}
+
+std::string subsonic_source_name(const std::string& line)
+{
+    const size_t eq = line.find('=');
+    if (eq != std::string::npos && known_kind(trim_copy(line.substr(eq + 1)))) {
+        const std::string left = trim_copy(line.substr(0, eq));
+        if (!left.empty()) return left;
+    }
+    const std::string body = subsonic_source_body(line);
+    const std::string l = lower(body);
+    if (l == "library") return "Subsonic Library";
+    if (l == "starred") return "Starred";
+    if (l == "random") return "Random Mix";
+    if (l == "newest") return "Newest Albums";
+    if (l == "frequent") return "Most Played";
+    if (l == "recent") return "Recently Played";
+    if (l == "highest") return "Top Rated";
+    if (known_kind(body) && l.rfind("genre:", 0) == 0) return trim_copy(body.substr(6));
+    if (known_kind(body) && l.rfind("artist:", 0) == 0) return trim_copy(body.substr(7)) + " Radio";
+    return body;
 }
 
 bool subsonic_cover(const std::string& key, const std::wstring& file)
@@ -654,6 +861,26 @@ bool subsonic_cover(const std::string& key, const std::wstring& file)
     }
     if (g_cfg.server.empty() || g_quit) return false;
     return http_get(url_for("getCoverArt", "id=" + url_encode(art) + "&size=256"), nullptr, file) == 200;
+}
+
+std::string subsonic_song_art(const std::string& id)
+{
+    std::lock_guard<std::mutex> lk(g_mu);
+    const auto it = g_info.find(id);
+    return it == g_info.end() ? std::string() : it->second.cover;
+}
+
+bool subsonic_art(const std::string& art, const std::wstring& file)
+{
+    if (art.empty() || g_cfg.server.empty() || g_quit) return false;
+    return http_get(url_for("getCoverArt", "id=" + url_encode(art) + "&size=300"), nullptr, file) == 200;
+}
+
+std::string subsonic_status(unsigned& n)
+{
+    std::lock_guard<std::mutex> lk(g_mu);
+    n = g_status_n;
+    return g_status;
 }
 
 bool subsonic_cached(const std::string& id, std::wstring& path)

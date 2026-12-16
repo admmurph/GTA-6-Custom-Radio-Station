@@ -44,6 +44,7 @@ struct Info {
     std::string part;    // the file's path on the server (Media.Part.key)
     std::string ext;     // ".mp3", ".flac", ... ; empty = have the server convert it to MP3
     std::string title;
+    std::string thumb;   // the album's picture on the server (parentThumb), or the song's own
 };
 std::mutex g_mu;
 std::condition_variable g_cv;
@@ -230,6 +231,8 @@ std::vector<YtTrack> tracks_from(const Json& mc)
         if (t.artist.empty()) t.artist = m.s("grandparentTitle");
         t.duration = m.n("duration") / 1000.0;
         info.title = t.artist.empty() ? t.title : t.artist + " - " + t.title;
+        info.thumb = m.s("parentThumb");
+        if (info.thumb.empty()) info.thumb = m.s("thumb");
         g_info[t.id] = std::move(info);
         out.push_back(std::move(t));
     }
@@ -445,6 +448,21 @@ void plex_stop()
     g_cv.notify_all();
     if (g_lister.joinable()) g_lister.join();
     if (g_loader.joinable()) g_loader.join();
+}
+
+std::string plex_song_art(const std::string& id)
+{
+    std::lock_guard<std::mutex> lk(g_mu);
+    const auto it = g_info.find(id);
+    return it == g_info.end() || it->second.thumb.empty() || it->second.thumb[0] != '/' ? std::string() : it->second.thumb;
+}
+
+bool plex_art(const std::string& art, const std::wstring& file)
+{
+    if (art.empty() || g_quit) return false;
+    return http_get(url_for("/photo/:/transcode?width=300&height=300&minSize=1&upscale=1&url=" + url_encode(art)),
+                    nullptr, file) == 200 ||
+           http_get(url_for(art), nullptr, file) == 200;
 }
 
 bool plex_cover(const std::string& key, const std::wstring& file)

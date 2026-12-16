@@ -45,6 +45,7 @@
 {"song_bar","Show progress bar","Wheel & appearance","1","bool","",0,0,false,Tier::regular,"Show song progress on the radio wheel and speaker screens.","Only appears when the song length is known."},
 {"now_playing","Now Playing","Wheel & appearance","1","choice","0|1|2",0,0,false,Tier::regular,"Choose when to show the song title and artist.","On radio changes: When you turn on the radio, switch stations or sources, or skip a song.\nEvery song: Also when a new song starts on Custom Radio."},
 {"now_playing_seconds","Now playing duration (seconds)","Wheel & appearance","4","float","",0.5,10,false,Tier::advanced,"Set how long Now Playing stays on screen before fading.","Only applies when Now Playing is on."},
+{"now_playing_art","Now playing picture","Wheel & appearance","1","bool","",0,0,false,Tier::regular,"Show the song's picture on the Now Playing card.","The album cover from Subsonic or Plex, the video's thumbnail for YouTube, or the picture inside a local file."},
 {"now_playing_x","Now playing left edge","Wheel & appearance","0.0165","float","",0,1,false,Tier::ini,"Position of the card's left edge as a fraction of the screen width."},
 {"now_playing_y","Now playing bottom edge","Wheel & appearance","0.695","float","",0,1,false,Tier::ini,"Preferred bottom edge as a fraction of screen height.","Moves up to clear the controls or a detected HUD panel."},
 {"bar_x","Wheel bar: horizontal position","Wheel & appearance","0.4350","float","",0,1,false,Tier::ini,"Horizontal start of the wheel progress bar, relative to screen width."},

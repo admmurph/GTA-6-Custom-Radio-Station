@@ -70,6 +70,7 @@ void meter(const OverlayState& s,bool vertical,float x,float y,float w,float h,f
 }
 struct Card {
     float x=0,y=0,w=0,h=0;
+    float art_x=0,art_y=0,art_s=0;   // the song's picture (art_s = 0: none)
     std::vector<Label> labels;
     std::vector<Glyph> glyphs;
     std::vector<Box> boxes;
@@ -307,12 +308,20 @@ Cards layout(const OverlayState& s,float sw,float sh,bool controls,bool playing,
         // Preserve the full-size card. Only shorten unusually long labels
         // that would extend into the active wheel's centre column.
         const float limit=c.h && nx<.30f ? std::max(em,sw*(.333f-std::max(nx,0.f))-2*pad) : sw*.36f;
+        // The song's picture: a square left of the song lines, as tall as both of them.
+        const bool art=!s.np_art.empty();
+        const float guess=art?std::round(em*2.6f):0;
         auto head=fit(heading,"NOW PLAYING",limit);
-        auto song=fit(title,caption(s.np_title),limit);
-        auto artist=fit(body,caption(s.np_artist),limit,.83f);
+        auto song=fit(title,caption(s.np_title),art?std::max(em,limit-guess-pad*.6f):limit);
+        auto artist=fit(body,caption(s.np_artist),art?std::max(em,limit-guess-pad*.6f):limit,.83f);
         const float top=head.height+pad*1.65f;
-        n.w=std::ceil(std::max({sw*.19f,2*pad+std::max({head.width,song.width,artist.width})}));
-        n.h=std::ceil(top+song.height+(artist.text.empty()?0:artist.height+.13f*em)+pad*.8f);
+        const float block=song.height+(artist.text.empty()?0:artist.height+.13f*em);
+        const float side=art?std::round(std::max(block,guess)):0;
+        const float tx=pad+(art?side+pad*.6f:0);
+        const float ty=top+(art?(side-block)*.5f:0);
+        n.w=std::ceil(std::max({sw*.19f,2*pad+head.width,tx+pad+std::max(song.width,artist.width)}));
+        n.h=std::ceil(top+std::max(block,side)+pad*.8f);
+        if(art){n.art_x=pad;n.art_y=top;n.art_s=side;}
         n.x=std::clamp(sw*nx,0.f,std::max(0.f,sw-n.w));
         const float preferred=std::clamp(sh*ny-n.h,0.f,std::max(0.f,sh-n.h));
         n.y=obstacles.lift(n.x,preferred,n.w,n.h,clearance);
@@ -328,8 +337,8 @@ Cards layout(const OverlayState& s,float sw,float sh,bool controls,bool playing,
             n.y=std::max(sh*.48f,std::min(preferred,sh-n.h));
         }
         n.panel(head,pad,line);
-        n.label(song,pad,top+song.height*.5f);
-        if(!artist.text.empty())n.label(artist,pad,top+song.height+.13f*em+artist.height*.5f);
+        n.label(song,tx,ty+song.height*.5f);
+        if(!artist.text.empty())n.label(artist,tx,ty+song.height+.13f*em+artist.height*.5f);
     }
     return out;
 }

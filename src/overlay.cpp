@@ -22,6 +22,8 @@
 #include <vector>
 
 #include <psapi.h>
+#include <wincodec.h>
+#include <wrl/client.h>
 #include <d3d11.h>
 #include <dxgi.h>
 #undef small // RPC headers define this as char; the menu uses Face::small.
@@ -266,6 +268,75 @@ void text(Canvas& c, HFONT font, const std::string& s, int x, int y, int align, 
     }
 }
 
+// The song's picture into the fallback window's canvas (premultiplied BGRA), scaled to size x size.
+// The scaled pixels of the last picture are kept, so a fade doesn't decode it again.
+void draw_art(Canvas& canvas,const std::wstring& file,int x,int y,int size,float fade)
+{
+    static std::wstring last_file;
+    static int last_size=0;
+    static std::vector<uint32_t> pix;
+    if(file.empty() || size<=0)return;
+    if(file!=last_file || size!=last_size){
+        last_file=file;
+        last_size=size;
+        pix.clear();
+        static thread_local bool com=SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)) || true;
+        (void)com;
+        using Microsoft::WRL::ComPtr;
+        ComPtr<IWICImagingFactory> wic;
+        ComPtr<IWICBitmapDecoder> dec;
+        ComPtr<IWICBitmapFrameDecode> frame;
+        ComPtr<IWICBitmapScaler> scale;
+        ComPtr<IWICFormatConverter> conv;
+        std::vector<uint32_t> p(size_t(size)*size);
+        if(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic))) &&
+           SUCCEEDED(wic->CreateDecoderFromFilename(file.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&dec)) &&
+           SUCCEEDED(dec->GetFrame(0,&frame)) && SUCCEEDED(wic->CreateBitmapScaler(&scale)) &&
+           SUCCEEDED(scale->Initialize(frame.Get(),UINT(size),UINT(size),WICBitmapInterpolationModeFant)) &&
+           SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
+           SUCCEEDED(conv->Initialize(scale.Get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0.0,WICBitmapPaletteTypeCustom)) &&
+           SUCCEEDED(conv->CopyPixels(nullptr,UINT(size)*4,UINT(p.size()*4),reinterpret_cast<BYTE*>(p.data()))))
+            pix=std::move(p);
+    }
+    if(pix.empty())return;
+    (void)fade;   // the window's own alpha fades the whole card
+    for(int j=0;j<size;++j){
+        const int cy=y+j;
+        if(cy<0 || cy>=canvas.h)continue;
+        for(int i=0;i<size;++i){
+            const int cx=x+i;
+            if(cx<0 || cx>=canvas.w)continue;
+            const uint32_t s=pix[size_t(j)*size+i];
+            const uint32_t a=s>>24;
+            uint32_t& d=canvas.px[size_t(cy)*canvas.w+cx];
+            if(a==255){d=s;continue;}
+            // s over d, both premultiplied.
+            uint32_t out=0;
+            for(int k=0;k<32;k+=8){
+                const uint32_t sc=(s>>k)&255,dc=(d>>k)&255;
+                out|=std::min<uint32_t>(255,sc+dc*(255-a)/255)<<k;
+            }
+            d=out;
+        }
+    }
+}
+
+// VISE keeps every picture it has drawn until the game closes, in slots it shares with the button
+// icons and other mods: at most this many different song pictures per session.
+bool art_drawable(const std::string& path)
+{
+    static std::vector<std::string> seen;
+    static bool told=false;
+    if(std::find(seen.begin(),seen.end(),path)!=seen.end())return true;
+    if(seen.size()>=48){
+        if(!told && g_log)g_log("bar: 48 song pictures shown this session; new ones show after a restart");
+        told=true;
+        return false;
+    }
+    seen.push_back(path);
+    return true;
+}
+
 const menu::StockFaces& hud_assets()
 {
     static const menu::StockFaces assets(menu::stock_local_theme(true));
@@ -437,6 +508,7 @@ void run()
                             std::to_string(card.h)+","+std::to_string(int(std::lround(fade*255)));
             for(const auto& t:card.labels)key+="|"+t.text;
             for(const auto& g:card.glyphs)key+="|"+g.key+(g.image?g.image:"");
+            if(card.art_s>0)key+="|art:"+s.np_art;
             if(key==last)return;
             last.clear();
             if(!canvas.resize(int(card.w),int(card.h)))return;
@@ -445,6 +517,7 @@ void run()
             for(const auto& t:card.labels)
                 text(canvas,faces[t.face],t.text,int(t.x+.5f),int(t.y+t.height*.5f+.5f),0,1.f,t.shade,false);
             for(const auto& glyph:card.glyphs)draw_glyph(canvas,pfont,glyph);
+            if(card.art_s>0)draw_art(canvas,s.np_art_file,int(card.art_x+.5f),int(card.art_y+.5f),int(card.art_s+.5f),fade);
             if(present(wnd,canvas,x,y,BYTE(std::lround(fade*255))))last=key;
         };
         if (!playing) {
@@ -858,6 +931,9 @@ bool bridge_draw(const fm::UiBridge* b)
             }
             font=g_font_ctl;
             for(const auto& g:card.glyphs)glyph(g,card.x,card.y,fade);
+            if(card.art_s>0 && !s.np_art.empty() && fm::art_drawable(s.np_art) &&
+               b->size>=offsetof(fm::UiBridge,draw_image)+sizeof(void*) && b->draw_image)
+                b->draw_image(b->ctx,s.np_art.c_str(),card.x+card.art_x,card.y+card.art_y,card.art_s,card.art_s,1,1,1,fade);
         };
         if(ctl)panel(cards.controls,reveal);
         if(np_k>0)panel(cards.track,np_k);

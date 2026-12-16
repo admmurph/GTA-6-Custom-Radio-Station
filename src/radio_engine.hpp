@@ -33,6 +33,9 @@ struct NowPlaying {
     std::string title;    // song title alone
     std::string artist;   // empty when the file has no artist tag
     double pos_s = 0, len_s = 0;   // position / length of the current song in seconds (0 = unknown)
+    std::string id;       // the song's id on its server or YouTube ("sub:...", "plex-..."); empty for files
+    std::wstring file;    // a local song's file (empty for server, YouTube and stream songs)
+    unsigned play = 0;    // changes every time a song starts (also the same song again)
 };
 
 class RadioEngine {
@@ -109,6 +112,7 @@ public:
 private:
     void worker();
     void publish_title(const std::string& text, const std::string& song, const std::string& artist);
+    void publish_song(const std::string& id, const std::wstring& file);   // a song starts
 
     mutable std::mutex title_mx_;
     NowPlaying np_;

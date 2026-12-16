@@ -27,6 +27,7 @@ For **GTA VI 1.0.2.1 on Windows** with a VISE-compatible runner. Using Frontier?
 - **Cars:** Turn off the radio to silence Custom. To leave the engine and radio running when you get out, double-tap the exit button.
 - **Speakers:** Tune a supported speaker or stereo to Custom. Its low, medium or high volume setting applies on top of Custom's volume.
 - **Pausing:** Music pauses with the game. Switching apps alone doesn't pause it by default. To change that, enable **Playback → Pause when unfocused**.
+- **Now Playing:** A card at the lower left names the song when it changes, with its picture: the album cover from Subsonic or Plex, the video thumbnail for YouTube, or the picture inside a local file. Turn the picture off with **Now playing picture** (`now_playing_art=0`).
 - **Coming back:** Custom remembers your last music source. If your car loads on a different station, select Custom again. Spotify waits for you to request playback.
 
 ## Music sources
@@ -94,11 +95,17 @@ Works with any server that speaks the Subsonic API, the one players like Superso
 1. Start the game once. This creates `subsonic.txt` in your [radio folder](#where-your-files-live).
 2. Fill in `server=` with the address you give your player app, with its port. Include the path if the server is under one.
 3. Fill in `user=` and `password=`, or `apikey=` on servers that hand out OpenSubsonic API keys. The password is sent as a salted token, not as itself. If the server can't check tokens (LDAP accounts, for example), the mod falls back to the older password form. Your login details never go into `radio.log`. **Keep `subsonic.txt` private.**
-4. Below the login, list the music you want, one source per line, then restart the game:
+4. Below the login, list the music you want, one source per line:
    - `*` for every playlist, one source each (the default when no line is given).
    - `library` for all the music on the server as one shuffled source.
    - `starred` for your starred songs.
    - A playlist's name to include only that playlist.
+   - `genre:Reggae` for the songs of one genre, as your server names it.
+   - `artist:Bob Marley` for an artist's radio: songs like theirs when the server knows similar artists (Navidrome does with Last.fm set up), otherwise their own songs.
+   - `random` for a random mix of your library.
+   - `newest`, `frequent`, `recent` or `highest` for songs from your newest, most played, recently played or top-rated albums.
+   - Give any of these your own name with `Name = ...`, for example `Island Vibes = genre:Reggae`.
+5. Save the file. The mod notices and connects again within a few seconds, so there's no need to restart the game. A short note on screen says whether it connected and how many songs it found, or what went wrong (wrong password, server not reachable).
 
 For example, for Navidrome on this PC:
 
@@ -107,11 +114,16 @@ server=http://127.0.0.1:4533
 user=me
 password=my-password
 cache_mb=2048
+scrobble=1
 
 *
 library
 starred
+Island Vibes = genre:Reggae
+artist:Bob Marley
 ```
+
+**Plays are recorded on your server** (`scrobble=1`, the default). The server shows what's playing now, and a song counts as played after half its length or four minutes, as most players count it. That keeps play counts, `frequent` and `recent` up to date, and your plays reach Last.fm or ListenBrainz if your server passes them on. Set `scrobble=0` to turn it off.
 
 Songs are downloaded as they come up (the playing one and the next) and play like local files. Songs in a format the mod can't decode (Opus, APE, surround and so on) are converted to MP3 by the server. Subsonic has its own cache in `cache\subsonic`, sized with `cache_mb` (default **2048 MiB**).
 
@@ -124,6 +136,8 @@ Turn on **Settings → Music sources → Playlists on the wheel** (`playlist_sta
 **Custom stays too.** Custom keeps playing your other sources: libraries, starred songs, your music folder and the streaming apps. Its next / previous source button skips the playlists, since each of those has a station of its own. To have only the playlist stations, turn off **Custom with playlists** (`playlist_custom=0`).
 
 **Choosing which playlists are on the wheel.** **Playlist stations** (`playlist_slots`, 1 to 8, default 8) sets how many playlist stations the wheel gets. With more playlists than stations, tune a playlist station and press next source (or previous source). The station moves to the next playlist that isn't on the wheel and takes its name and cover. A playlist station's source button only goes through playlists. The wheel keeps your choices for the next session.
+
+Genre, artist, mix and album-list lines count as playlists here, so `genre:Reggae` gets a station of its own.
 
 **Covers.** Each Subsonic and Plex playlist station shows the playlist's cover as its logo, the same picture or collage your server shows for it. YouTube playlist stations keep the standard logo. Covers are downloaded when the game starts and kept in `cache\covers`. If the server can't be reached, the last cover downloaded is used. Turn covers off with **Playlist covers** (`playlist_covers=0`).
 
@@ -292,6 +306,7 @@ Close the game first.
 
 - `cache` holds downloaded YouTube songs and the separate `cache\plex` and `cache\subsonic` folders. Clear only the cache you want to rebuild. The mod will download those songs again.
 - `cache\covers` holds playlist covers. They download again at the next start.
+- `cache\art` holds the Now Playing card's song pictures. They're made again as songs play.
 - `tools` contains YouTube helpers. Missing tools download again if `youtube_auto_download=1`.
 - `loudness.txt` stores measurements. Deleting it makes the mod measure songs again.
 - `state.ini` remembers the last station and source. Remove it only to forget those choices.

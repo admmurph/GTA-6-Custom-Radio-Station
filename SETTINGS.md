@@ -61,6 +61,7 @@ Own-player settings apply only when the mod plays audio itself. When game audio 
 | `song_max_chars` | INI only | `40` | Limits wheel track text to 1-128 characters. Zero removes the limit. |
 | `song_bar` | Settings | `1` | Shows track progress and duration on the wheel and speaker screens. |
 | `now_playing` | Settings | `1` | Choose when the song title and artist pop up on screen. **Off** disables it. **On radio changes** includes skips, radio on, station changes and Custom source changes. **Every song** also shows it for new tracks on Custom. |
+| `now_playing_art` | Settings | `1` | The Now Playing card shows the song's picture: the album cover from Subsonic or Plex, the video's thumbnail for YouTube, or the picture inside a local file. Pictures are kept in `cache\art`. Through VISE's overlay, up to 48 different pictures show per session. |
 | `now_playing_seconds` | Advanced | `4` | The meter shows 500-10,000 ms. Exact entry and the INI use seconds (0.5-10). |
 | `now_playing_x` | INI only | `0.0165` | Position of the card's left edge as a fraction of the screen width. |
 | `now_playing_y` | INI only | `0.695` | Preferred bottom edge as a fraction of screen height. Moves up to clear the controls or a detected HUD panel. |

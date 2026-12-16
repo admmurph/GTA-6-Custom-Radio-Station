@@ -73,6 +73,22 @@ int main(int argc, char** argv)
     check(sniff(bytes("<?xml version=\"1.0\"?>")).empty(), "xml error refused");
     check(sniff({}).empty(), "empty refused");
 
+    // Source lines: what they play and the name Custom shows.
+    using fm::subsonic_source_body;
+    using fm::subsonic_source_name;
+    check(subsonic_source_body("genre:Reggae") == "genre:Reggae", "genre body");
+    check(subsonic_source_name("genre:Reggae") == "Reggae", "genre name");
+    check(subsonic_source_name(" artist: Bob Marley ") == "Bob Marley Radio", "artist name");
+    check(subsonic_source_body("Island Vibes = genre:Reggae") == "genre:Reggae", "named body");
+    check(subsonic_source_name("Island Vibes = genre:Reggae") == "Island Vibes", "named name");
+    check(subsonic_source_name("Faves = starred") == "Faves", "named starred");
+    check(subsonic_source_body("Faves = starred") == "starred", "named starred body");
+    check(subsonic_source_name("library") == "Subsonic Library", "library name");
+    check(subsonic_source_name("frequent") == "Most Played", "frequent name");
+    check(subsonic_source_body("Road Trip") == "Road Trip", "playlist body");
+    check(subsonic_source_body("A = B") == "A = B", "playlist with = kept whole");
+    check(subsonic_source_name("genre:") == "genre:", "empty genre is a playlist name");
+
     if (argc > 1) {
         const std::string d = argv[1];
         check(sniff(head_of(d + "/stereo-44k.m4a")) == ".m4a", "sample m4a");
@@ -80,6 +96,6 @@ int main(int argc, char** argv)
         check(sniff(head_of(d + "/mono-video-48k.mp4")) == ".m4a", "sample mp4");
     }
     if (failures) return 1;
-    std::printf("PASS subsonic: formats kept or converted, downloads told apart by their bytes, error answers refused\n");
+    std::printf("PASS subsonic: formats kept or converted, downloads told apart by their bytes, error answers refused, source lines named\n");
     return 0;
 }
