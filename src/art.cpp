@@ -40,7 +40,7 @@ std::wstring g_ready_file;   // its full path in cache\art
 // VISE draws images only from its own folder (<VISE>\scripts): pictures are copied to
 // <that>\gta6-custom-radio-art for it. Empty = no such folder (only the window overlay draws them).
 std::wstring g_image_dir;
-constexpr char kImageSub[] = "gta6-custom-radio-art";
+std::string g_image_prefix;   // VISE's path to g_image_dir ("gta6-custom-radio/art/")
 
 constexpr UINT kSize = 256;
 
@@ -262,7 +262,7 @@ void worker()
                 const std::string name = rel.substr(slash + 1);
                 const std::wstring copy = g_image_dir + L"\\" + widen(name);
                 if (GetFileAttributesW(copy.c_str()) != INVALID_FILE_ATTRIBUTES || CopyFileW(out.c_str(), copy.c_str(), TRUE))
-                    vise = std::string(kImageSub) + "/" + name;
+                    vise = g_image_prefix + name;
             }
             std::lock_guard<std::mutex> lk(g_mu);
             if (n != g_want_n) continue;   // the song changed meanwhile: do the new one
@@ -276,14 +276,15 @@ void worker()
 
 } // namespace
 
-void art_start(LogFn log, const std::wstring& radio_dir, const std::wstring& vise_images)
+void art_start(LogFn log, const std::wstring& radio_dir, const std::wstring& vise_images, const std::string& vise_prefix)
 {
     if (g_thread.joinable()) return;
     g_log = log;
     g_image_dir.clear();
+    g_image_prefix = vise_prefix;
     if (!vise_images.empty()) {
         // A fresh folder each session (VISE keeps what it drew until the game closes anyway).
-        const std::filesystem::path d = std::filesystem::path(vise_images) / kImageSub;
+        const std::filesystem::path d = std::filesystem::path(vise_images);
         std::error_code ec;
         std::filesystem::remove_all(d, ec);
         std::filesystem::create_directories(d, ec);

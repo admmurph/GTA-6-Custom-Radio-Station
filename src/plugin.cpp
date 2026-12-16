@@ -182,6 +182,7 @@ struct Config {
     int   now_playing = 1;                           // "Now playing" card: 0 off, 1 after a skip, 2 every song
     float now_playing_seconds = 4.0f, now_playing_x = 0.0165f, now_playing_y = 0.695f;
     bool now_playing_art = true;                     // the card shows the song's picture
+    bool game_font = true;                           // the panels use the game's fonts (else Barlow)
     int  media_slider = 1;                            // which game volume slider is Media (radio)
     bool play_outside = true;                         // keep playing from the car after getting out
     float outside_range = 35.0f;                      // metres until it fades out
@@ -415,6 +416,8 @@ const char kDefaultIni[] =
     "now_playing=1\n"
     "now_playing_seconds=4\n"
     "now_playing_art=1\n"
+    "; game_font: 1 = the Now Playing card, controls and song bar use the game's own fonts, 0 = Barlow.\n"
+    "game_font=1\n"
     "now_playing_x=0.0165\n"
     "now_playing_y=0.695\n"
     ";\n"
@@ -767,6 +770,7 @@ Config parse_config(const std::string& text)
         else if (k == "VOL_BAR_SECONDS") c.vol_bar_seconds = bounded_setting("vol_bar_seconds", v, c.vol_bar_seconds);
         else if (k == "NOW_PLAYING") c.now_playing = std::clamp(atoi(v.c_str()), 0, 2);
         else if (k == "NOW_PLAYING_ART") c.now_playing_art = atoi(v.c_str()) != 0;
+        else if (k == "GAME_FONT") c.game_font = atoi(v.c_str()) != 0;
         else if (k == "NOW_PLAYING_SECONDS") c.now_playing_seconds = bounded_setting("now_playing_seconds", v, c.now_playing_seconds);
         else if (k == "NOW_PLAYING_X") c.now_playing_x = (float)atof(v.c_str());
         else if (k == "NOW_PLAYING_Y") c.now_playing_y = (float)atof(v.c_str());
@@ -1155,6 +1159,8 @@ void scan_music(const std::wstring& dir, std::vector<std::wstring>& out, int dep
 // Remembered between game sessions in state.ini
 std::wstring g_state_path;
 std::wstring g_data_dir;               // plugins\gta6-custom-radio
+bool g_game_font_set = true;           // the font choice the overlay was given
+std::string g_hud_prefix;              // where our copies are in VISE's folder ("" = none)
 
 // The folder VISE's overlay draws images from: <VISE folder>\<scripts_dir from vise.ini, "scripts">.
 // VISE's folder is the one holding vise.ini, found above the radio folder. "" if there is none.
@@ -1188,6 +1194,42 @@ std::wstring vise_image_dir(const std::wstring& radio_dir)
         return std::filesystem::is_directory(dir, ec) ? dir.wstring() : std::wstring();
     }
     return {};
+}
+
+// Copies the HUD's fonts and button pictures (fonts\, radio-menu-theme\) into `to`, where VISE's overlay
+// can read them; files already there with the same size and time are kept. The old picture folder goes.
+bool mirror_vise_assets(const std::wstring& radio_dir, const std::wstring& to)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::remove_all(fs::path(to).parent_path() / L"gta6-custom-radio-art", ec);   // 06daef9's folder
+    fs::create_directories(to, ec);
+    if (!fs::is_directory(to, ec)) return false;
+    int copied = 0, failed = 0;
+    for (const wchar_t* sub : {L"fonts", L"radio-menu-theme"}) {
+        const fs::path from = fs::path(radio_dir) / sub;
+        if (!fs::is_directory(from, ec)) continue;
+        for (auto it = fs::recursive_directory_iterator(from, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            const auto ext = it->path().extension().wstring();
+            if (_wcsicmp(ext.c_str(), L".ttf") && _wcsicmp(ext.c_str(), L".otf") && _wcsicmp(ext.c_str(), L".png")) continue;
+            const fs::path dst = fs::path(to) / sub / fs::relative(it->path(), from, ec);
+            std::error_code e2;
+            if (fs::exists(dst, e2) && fs::file_size(dst, e2) == it->file_size(e2) &&
+                fs::last_write_time(dst, e2) == it->last_write_time(e2))
+                continue;
+            fs::create_directories(dst.parent_path(), e2);
+            if (fs::copy_file(it->path(), dst, fs::copy_options::overwrite_existing, e2)) {
+                fs::last_write_time(dst, it->last_write_time(e2), e2);
+                ++copied;
+            } else {
+                ++failed;
+            }
+        }
+    }
+    logf("radio HUD: fonts and button pictures for VISE's overlay are in %s (%d copied%s)", narrow(to).c_str(), copied,
+         failed ? ", some could not be copied" : "");
+    return true;
 }
 
 // A short message on screen (in the "Source: ..." spot), e.g. about a YouTube link being added.
@@ -1823,7 +1865,8 @@ static const ExtraStation* extra_at(int slot) {
 static bool play_extra(const ExtraStation& x) {
     const int i=extra_source(x);
     if(i<0)return false;
-    if(i!=g_engine.station_index() && g_engine.select_station(i))g_source_ms=GetTickCount64();
+    // No "Source:" note: the wheel names the station already (the source button sets its own).
+    if(i!=g_engine.station_index())g_engine.select_station(i);
     g_engine.request_media();   // tuning a station is a request to play it (Spotify / Apple Music)
     g_engine_on_extra=true;
     logf("custom-radio: wheel station \"%s\" plays \"%s\"",x.name.c_str(),narrow(g_engine.station_name(i)).c_str());
@@ -3342,12 +3385,14 @@ void VISE_CALL on_tick(void*, double dt)
         // The car radio just came on, on Custom: its song (once Custom has one).
         if (g_np_radio_ms && fm::is_mod_station(g_last_station_hash)) {
             const fm::NowPlaying cur = g_engine.now_playing();
-            if (!cur.text.empty()) {
+            // Just tuned: the engine may still be on the last station's song until the new one starts.
+            const bool its_song = cur.station == g_engine.station_index();
+            if (!cur.text.empty() && its_song) {
                 g_np_title = np_cut(cur.title.empty() ? cur.text : cur.title); g_np_ours = true;
                 g_np_artist = np_cut(cur.title.empty() ? std::string() : cur.artist);
                 g_np_card_ms = GetTickCount64();
                 g_np_radio_ms = 0;
-            } else if (GetTickCount64() - g_np_radio_ms > 6000) {
+            } else if (GetTickCount64() - g_np_radio_ms > 20000) {   // a server song may take a while
                 g_np_radio_ms = 0;
             }
         }
@@ -3356,7 +3401,7 @@ void VISE_CALL on_tick(void*, double dt)
         if (g_np_src_ms) {
             const unsigned seq = g_engine.now_playing_seq();
             const fm::NowPlaying cur = g_engine.now_playing();
-            if (seq != g_np_src_seq && !cur.text.empty()) {
+            if (seq != g_np_src_seq && !cur.text.empty() && cur.station == g_engine.station_index()) {
                 g_np_title = np_cut(cur.title.empty() ? cur.text : cur.title); g_np_ours = true;
                 g_np_artist = np_cut(cur.title.empty() ? std::string() : cur.artist);
                 g_np_card_ms = GetTickCount64();
@@ -3364,6 +3409,10 @@ void VISE_CALL on_tick(void*, double dt)
             } else if (GetTickCount64() - g_np_src_ms > 20000) {
                 g_np_src_ms = 0;
             }
+        }
+        if (g_cfg.game_font != g_game_font_set) {   // changed in the settings
+            g_game_font_set = g_cfg.game_font;
+            fm::overlay_set_assets(g_hud_prefix, g_cfg.game_font);
         }
         // The song's picture: asked for whenever a song starts, shown on cards about our songs.
         {
@@ -3670,7 +3719,20 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     std::vector<std::string> yt_urls;
     std::vector<int> yt_station;
     g_data_dir = dir;
-    fm::art_start(&logf, dir, vise_image_dir(dir));   // the Now Playing card's song pictures
+    {
+        // VISE's overlay reads fonts and pictures only from its own folder: copies go there.
+        const std::wstring vise = vise_image_dir(dir);
+        const std::wstring ours = vise.empty() ? std::wstring() : vise + L"\\gta6-custom-radio";
+        if (!ours.empty() && mirror_vise_assets(dir, ours)) {
+            g_hud_prefix = "gta6-custom-radio/";
+            fm::overlay_set_assets(g_hud_prefix, g_cfg.game_font);
+            fm::art_start(&logf, dir, ours + L"\\art", "gta6-custom-radio/art/");
+        } else {
+            fm::overlay_set_assets("", g_cfg.game_font);
+            fm::art_start(&logf, dir, L"", "");
+        }
+        g_game_font_set = g_cfg.game_font;
+    }   // the Now Playing card's song pictures
     g_yt_txt_time = file_time(dir + L"\\youtube.txt");
     g_subsonic_txt_time = file_time(dir + L"\\subsonic.txt");
     const auto startup_source_limit = library_slot_limit();

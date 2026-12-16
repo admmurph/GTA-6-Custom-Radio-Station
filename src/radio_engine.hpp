@@ -36,6 +36,7 @@ struct NowPlaying {
     std::string id;       // the song's id on its server or YouTube ("sub:...", "plex-..."); empty for files
     std::wstring file;    // a local song's file (empty for server, YouTube and stream songs)
     unsigned play = 0;    // changes every time a song starts (also the same song again)
+    int station = -1;     // the source it plays on (-1 = none yet), to tell it from the selected source
 };
 
 class RadioEngine {
@@ -111,8 +112,8 @@ public:
 
 private:
     void worker();
-    void publish_title(const std::string& text, const std::string& song, const std::string& artist);
-    void publish_song(const std::string& id, const std::wstring& file);   // a song starts
+    void publish_title(const std::string& text, const std::string& song, const std::string& artist, int station = -2);   // -2 = keep the song's source
+    void publish_song(const std::string& id, const std::wstring& file, int station);   // a song starts
 
     mutable std::mutex title_mx_;
     NowPlaying np_;

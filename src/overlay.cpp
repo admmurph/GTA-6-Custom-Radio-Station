@@ -67,6 +67,9 @@ using DispatchFn = int(__cdecl*)(int);
 std::atomic<const UiBridge*> g_bridge{nullptr};
 std::atomic<unsigned long long> g_bridge_frame_ms{0};   // last frame drawn through the bridge
 std::atomic<bool> g_reload_fonts{false};
+std::mutex g_assets_mu;
+std::string g_asset_prefix;     // see overlay_set_assets
+bool g_game_font = true;
 std::atomic<bool> g_luau_bound{false};   // vise-luau handed us its bridge (it then calls the draw itself)
 thread_local int g_depth = 0;                           // re-entry through another forwarding plugin
 
@@ -777,10 +780,23 @@ void install_size_watch()
 uint32_t load_ui_font(const fm::UiBridge* b, int px,const char* theme=nullptr)
 {
     if (b->size < offsetof(fm::UiBridge, draw_text_ex) + sizeof(void*) || !b->load_font || !b->draw_text_ex) return 0;
-    if(theme)if(const auto id=b->load_font(b->ctx,theme,float(px)))return id;
+    std::string prefix;
+    bool game_font;
+    {
+        std::lock_guard<std::mutex> lk(fm::g_assets_mu);
+        prefix = fm::g_asset_prefix;
+        game_font = fm::g_game_font;
+    }
+    // Our copy in VISE's folder first, then the path as given (a VISE that reads the plugin's folder).
+    auto load = [&](const std::string& f) -> uint32_t {
+        if (!prefix.empty())
+            if (const auto id = b->load_font(b->ctx, (prefix + f).c_str(), float(px))) return id;
+        return b->load_font(b->ctx, f.c_str(), float(px));
+    };
+    if(theme && game_font)if(const auto id=load(theme))return id;
     const auto fallback=theme && std::string_view(theme).ends_with("heading.ttf")
         ? "fonts/BarlowCondensed-Bold.ttf" : "fonts/Barlow-SemiBold.ttf";
-    if(const auto id=b->load_font(b->ctx,fallback,float(px)))return id;
+    if(const auto id=load(fallback))return id;
     for (const char* f : {"C:\\Windows\\Fonts\\bahnschrift.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf"}) {
         if (GetFileAttributesA(f) == INVALID_FILE_ATTRIBUTES) continue;
         if (const uint32_t id = b->load_font(b->ctx, f, (float)px)) return id;
@@ -856,7 +872,7 @@ bool bridge_draw(const fm::UiBridge* b)
     // Fonts sized to the window (loaded once per size; usable from the next frame).
     const int times_px = std::max(12, (int)std::lround(sh * s.text_size));
     const int ctl_px = fm::hud::card_px(sw,sh);
-    if (times_px != g_font_times_px) { g_font_times_px = times_px; g_font_times = load_ui_font(b, times_px); }
+    if (times_px != g_font_times_px) { g_font_times_px = times_px; g_font_times = load_ui_font(b, times_px, "radio-menu-theme/body.ttf"); }
     if (ctl_px != g_font_ctl_px) {
         g_font_ctl_px = ctl_px;
         g_font_ctl = load_ui_font(b,ctl_px,"radio-menu-theme/body.ttf");
@@ -883,6 +899,12 @@ bool bridge_draw(const fm::UiBridge* b)
     auto glyph=[&](const fm::hud::Glyph& g,float left,float top,float fade){
         if(g.image && b->size>=offsetof(fm::UiBridge,draw_image)+sizeof(void*) && b->draw_image){
             const auto path=std::string("radio-menu-theme/prompts/")+g.image+".png";
+            std::string prefix;
+            {
+                std::lock_guard<std::mutex> lk(fm::g_assets_mu);
+                prefix=fm::g_asset_prefix;
+            }
+            if(!prefix.empty() && b->draw_image(b->ctx,(prefix+path).c_str(),left+g.x+(g.w-g.h)*.5f,top+g.y,g.h,g.h,1,1,1,fade))return;
             if(b->draw_image(b->ctx,path.c_str(),left+g.x+(g.w-g.h)*.5f,top+g.y,g.h,g.h,1,1,1,fade))return;
         }
         fm::hud::keycap(g,[&](float x,float y,float w,float h,float shade,float radius){
@@ -1115,4 +1137,15 @@ void overlay_unbind_vise_hud()
     g_hud_ops = {};
     if (g_bridge.load() == &g_core_bridge) g_bridge = nullptr;
 }
+void overlay_set_assets(const std::string& prefix, bool game_font)
+{
+    {
+        std::lock_guard<std::mutex> lk(g_assets_mu);
+        if (prefix == g_asset_prefix && game_font == g_game_font) return;
+        g_asset_prefix = prefix;
+        g_game_font = game_font;
+    }
+    g_reload_fonts = true;
+}
+
 } // namespace fm

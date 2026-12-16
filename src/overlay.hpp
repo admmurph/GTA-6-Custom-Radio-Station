@@ -159,5 +159,9 @@ void overlay_bind_vise_hud(const vise_host_api_v1* host);
 void overlay_unbind_vise_hud();
 void overlay_stop();
 void overlay_update(const OverlayState& s);
+// VISE's overlay reads fonts and images only from its own folder (<VISE>\scripts): prefix = where the
+// radio's copies are in it ("gta6-custom-radio/", "" = none). game_font: the game's own fonts (the
+// radio-menu-theme ones) on the panels, else Barlow.
+void overlay_set_assets(const std::string& prefix, bool game_font);
 
 } // namespace fm

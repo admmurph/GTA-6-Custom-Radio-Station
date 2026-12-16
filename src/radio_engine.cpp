@@ -960,10 +960,12 @@ bool RadioEngine::station_youtube(int i) const
     return i >= 0 && i < count() && stations_[i].youtube && !stations_[i].media;
 }
 
-void RadioEngine::publish_title(const std::string& text, const std::string& song, const std::string& artist)
+void RadioEngine::publish_title(const std::string& text, const std::string& song, const std::string& artist, int station)
 {
     std::lock_guard<std::mutex> lk(title_mx_);
-    if (text == np_.text && song == np_.title && artist == np_.artist) return;
+    const bool moved = station != -2 && station != np_.station;
+    if (station != -2) np_.station = station;
+    if (text == np_.text && song == np_.title && artist == np_.artist && !moved) return;
     // Streams only send one line ("Artist - Title" usually): it becomes the title.
     np_.text = text;
     np_.title = song.empty() ? text : song;
@@ -971,9 +973,10 @@ void RadioEngine::publish_title(const std::string& text, const std::string& song
     title_seq_++;
 }
 
-void RadioEngine::publish_song(const std::string& id, const std::wstring& file)
+void RadioEngine::publish_song(const std::string& id, const std::wstring& file, int station)
 {
     std::lock_guard<std::mutex> lk(title_mx_);
+    np_.station = station;
     np_.id = id;
     np_.file = id.empty() ? file : std::wstring();
     ++np_.play;
@@ -1138,19 +1141,23 @@ void RadioEngine::worker()
                 Sleep(50);
                 continue;
             }
+            {   // The app's song (unchanged, perhaps) is this source's now.
+                std::lock_guard<std::mutex> lk(title_mx_);
+                if (np_.station != station_.load()) { np_.station = station_.load(); title_seq_++; }
+            }
             if (!sp.found && spot_song != ~0u) {
                 spot_song = ~0u;
-                publish_title(app, app, std::string("Open ") + app + " to play");
+                publish_title(app, app, std::string("Open ") + app + " to play", station_.load());
             }
             if (sp.found && sp.song_id != spot_song) {
                 spot_song = sp.song_id;
                 if (sp.title.empty()) {
                     log_("custom-radio: [%s] nothing loaded in the player yet", app);
-                    publish_title(app, app, std::string("Play a song in ") + app);
+                    publish_title(app, app, std::string("Play a song in ") + app, station_.load());
                 } else {
                     const std::string text = sp.artist.empty() ? sp.title : sp.artist + " - " + sp.title;
                     log_("custom-radio: [%s] %s", app, text.c_str());
-                    publish_title(text, sp.title, sp.artist);
+                    publish_title(text, sp.title, sp.artist, station_.load());
                 }
             }
             np_rate_ = 1000;
@@ -1328,7 +1335,7 @@ void RadioEngine::worker()
                         // the wheel's song lines change with the station, not after the download.
                         // open_server_song gives the source these same names.
                         if (!t.title.empty())
-                            publish_title(t.artist.empty() ? t.title : t.artist + " - " + t.title, t.title, t.artist);
+                            publish_title(t.artist.empty() ? t.title : t.artist + " - " + t.title, t.title, t.artist, st);
                         src = open_server_song(t, [&] { return !quit_ && station_gen_.load() == gen && station_.load() == st; });
                         if (!src && (quit_ || station_gen_.load() != gen || station_.load() != st)) break;   // you moved on
                     } else {
@@ -1423,7 +1430,7 @@ void RadioEngine::worker()
             log_("custom-radio: [%s] %s", narrow(s.name).c_str(), src->title.c_str());
             src->title_changed = false;
             publish_title(src->title, src->song, src->artist);
-            publish_song(src->track_id, src->file_path);
+            publish_song(src->track_id, src->file_path, st);
             // Through the game the PC's sound device isn't needed: a device that can't open doesn't stop Custom.
             if (!out.matches(2, src->rate) && !out.open(2, src->rate) && !game_feed_.load()) {
                 log_("custom-radio: could not open audio output (%u Hz, %u ch)", src->rate, src->channels);

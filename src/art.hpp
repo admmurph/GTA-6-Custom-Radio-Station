@@ -11,8 +11,9 @@
 
 namespace fm {
 
-// vise_images: the folder VISE draws images from (<VISE>\scripts), "" if unknown.
-void art_start(LogFn log, const std::wstring& radio_dir, const std::wstring& vise_images);
+// vise_images: a folder VISE's overlay can draw from, emptied now ("" = none); vise_prefix: VISE's
+// path to it ("gta6-custom-radio/art/").
+void art_start(LogFn log, const std::wstring& radio_dir, const std::wstring& vise_images, const std::string& vise_prefix);
 void art_stop();
 
 // Game thread: the song that plays now (id and file as NowPlaying gives them).
