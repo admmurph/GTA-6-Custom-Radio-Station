@@ -16,7 +16,7 @@ try {
         $code.Substring($pos + $marker.Length), [ref]$tokens, [ref]$errors)
     if ($errors) { throw $errors[0] }
     foreach ($name in 'Copy-ModFiles','Get-InstalledModVersion','Get-VersionText','New-WorkDir','Find-ModPayload','Get-RadioLayout','Test-RadioLayout','Install-Mod','Get-ViseState','Select-ViseMode','Set-LarpMnk',
-            'Invoke-Install','Invoke-Uninstall','Resolve-RunnerDir','Get-RunnerExesInDir') {
+            'Invoke-Install','Invoke-Uninstall','Resolve-RunnerDir','Get-RunnerExesInDir','Find-RunnersBelow') {
         $fn = $ast.Find({ param($node)
             $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
         }, $false)

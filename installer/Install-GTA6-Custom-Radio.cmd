@@ -149,6 +149,33 @@ function Test-LooksLikeGameData([string]$dir) {
     return ($rpf.Count -gt 0 -and $exes.Count -eq 0)
 }
 
+# Runner folders at most $depth levels below $dir, searched for at most $seconds (big drives stop early).
+# Skips system folders and links, so a drive can be searched in a few seconds.
+function Find-RunnersBelow([string]$dir, [int]$depth, [double]$seconds) {
+    $found = New-Object System.Collections.Generic.List[string]
+    $skip = @('windows', 'program files', 'program files (x86)', 'programdata', '$recycle.bin',
+              'system volume information', 'appdata', 'windowsapps', 'node_modules', '.git', 'steamapps')
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $queue = New-Object 'System.Collections.Generic.Queue[System.Tuple[string,int]]'
+    $queue.Enqueue([System.Tuple]::Create([string]$dir, 0))
+    while ($queue.Count -gt 0 -and $clock.Elapsed.TotalSeconds -lt $seconds) {
+        $item = $queue.Dequeue()
+        $d = $item.Item1
+        try {
+            foreach ($f in [System.IO.Directory]::EnumerateFiles($d, '*.exe')) {
+                if ($RUNNER_EXES -contains [System.IO.Path]::GetFileName($f).ToLowerInvariant()) { $found.Add($d.TrimEnd('\')); break }
+            }
+            if ($item.Item2 -ge $depth) { continue }
+            foreach ($sub in [System.IO.Directory]::EnumerateDirectories($d)) {
+                if ($skip -contains [System.IO.Path]::GetFileName($sub).ToLowerInvariant()) { continue }
+                if ([System.IO.File]::GetAttributes($sub) -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+                $queue.Enqueue([System.Tuple]::Create([string]$sub, $item.Item2 + 1))
+            }
+        } catch { }
+    }
+    return $found.ToArray()
+}
+
 # The folder a runner exe is in. Accepts the runner's root folder (Larp\, Ignition\, Nerr\) or the exe itself.
 function Resolve-RunnerDir([string]$raw) {
     if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
@@ -166,10 +193,27 @@ function Resolve-RunnerDir([string]$raw) {
             return $s
         }
     }
+    # A folder further up (where the runner was unzipped, a Games folder, ...): look inside it.
+    $below = @(Find-RunnersBelow $p 4 8)
+    if ($below.Count -eq 1) {
+        Write-Info "Runner found inside that folder -> using $($below[0])"
+        return $below[0]
+    }
+    if ($below.Count -gt 1 -and $Interactive) {
+        Write-Host ''
+        Write-Host '  That folder holds more than one runner:' -ForegroundColor White
+        for ($i = 0; $i -lt $below.Count; $i++) {
+            Write-Host ("    [{0}] {1}  ({2})" -f ($i + 1), $below[$i], ((Get-RunnerExesInDir $below[$i]) -join ', ')) -ForegroundColor Green
+        }
+        $a = Read-PromptLine '  Type the number of the one you play with'
+        if ($a -and $a.Trim() -match '^\d+$' -and [int]$a.Trim() -ge 1 -and [int]$a.Trim() -le $below.Count) {
+            return $below[[int]$a.Trim() - 1]
+        }
+    }
     return $p
 }
 
-function Find-RunnerFolders {
+function Find-RunnerFolders([switch]$AllDrives) {
     $seen = @{}
     $list = New-Object System.Collections.Generic.List[string]
     $add = {
@@ -178,12 +222,13 @@ function Find-RunnerFolders {
         $k = $d.TrimEnd('\').ToLowerInvariant()
         if (-not $seen.ContainsKey($k)) { $seen[$k] = $true; $list.Add($d.TrimEnd('\')) }
     }
-    # 1. Runners that are running right now.
-    foreach ($exe in $RUNNER_EXES) {
-        $name = [System.IO.Path]::GetFileNameWithoutExtension($exe)
-        foreach ($proc in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
-            try { if ($proc.Path) { & $add (Split-Path -Parent $proc.Path) } } catch { }
-        }
+    # 1. Runners running right now, and launchers started from a runner's folder (vodka-launcher.exe, ...).
+    $dirs = @{}
+    foreach ($proc in @(Get-Process -ErrorAction SilentlyContinue)) {
+        try { if ($proc.Path) { $dirs[(Split-Path -Parent $proc.Path)] = $true } } catch { }
+    }
+    foreach ($d in $dirs.Keys) {
+        if ((Get-RunnerExesInDir $d).Count -gt 0) { & $add $d }
     }
     # 2. Usual places, a few folders deep.
     $roots = @(
@@ -204,14 +249,26 @@ function Find-RunnerFolders {
             if ($RUNNER_EXES -contains $f.Name.ToLowerInvariant()) { & $add $f.DirectoryName }
         }
     }
+    # 3. Nothing yet: every drive of this PC, a few folders deep (D:\Mods\Vodka, E:\GTA\Larp\bin, ...).
+    if ($list.Count -eq 0 -or $AllDrives) { foreach ($d in @(Find-RunnersOnDrives)) { & $add $d } }
     return ,$list.ToArray()
+}
+
+function Find-RunnersOnDrives {
+    $found = @()
+    $drives = @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady })
+    if ($drives.Count -eq 0) { return $found }
+    $names = ($drives | ForEach-Object { $_.Name.TrimEnd('\') }) -join ' '
+    Write-Info ('Searching your drives ({0}) for a runner. This can take up to {1} seconds...' -f $names, (10 * $drives.Count))
+    foreach ($drive in $drives) { $found += @(Find-RunnersBelow $drive.RootDirectory.FullName 4 10) }
+    return $found
 }
 
 function Show-FolderPicker {
     try {
         Add-Type -AssemblyName System.Windows.Forms | Out-Null
         $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-        $dlg.Description = 'Select your runner folder (the folder with larp.exe, vodka.exe, vesper.exe, victory.exe, ...)'
+        $dlg.Description = 'Select the folder with the program you start GTA VI with (vodka.exe, larp.exe, vesper.exe, victory.exe, ...)'
         $dlg.ShowNewFolderButton = $false
         if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { return $dlg.SelectedPath }
     } catch { Write-Warn 'Could not open the folder picker; paste the folder path instead.' }
@@ -219,7 +276,11 @@ function Show-FolderPicker {
 }
 
 function Select-RunnerFolder {
-    Write-Info 'Looking for your runner folder (larp.exe, vodka.exe, vesper.exe, victory.exe, ...)'
+    Write-Host '  Where should the radio go?' -ForegroundColor White
+    Write-Host '  Into your runner folder: the folder with the program you start GTA VI with' -ForegroundColor Gray
+    Write-Host '  (vodka.exe, larp.exe, vesper.exe, victory.exe, ...). Not the GTA VI game files folder.' -ForegroundColor Gray
+    Write-Host ''
+    Write-Info 'Looking for runner folders on this PC...'
     $cands = Find-RunnerFolders
     while ($true) {
         Write-Host ''
@@ -230,16 +291,19 @@ function Select-RunnerFolder {
                 Write-Host ("    [{0}] {1}  ({2})" -f ($i + 1), $cands[$i], $exes) -ForegroundColor Green
             }
             Write-Host ''
-            Write-Host '  Type a number, or paste / drag-and-drop a folder (or the runner .exe),' -ForegroundColor Gray
+            Write-Host '  Type the number of the runner you play with and press Enter.' -ForegroundColor Gray
+            Write-Host '  Not in the list? Drag your runner .exe (or its folder) into this window and press Enter.' -ForegroundColor Gray
         } else {
             Write-Warn 'No runner folder was found automatically.'
-            Write-Host '  Paste / drag-and-drop your runner folder (or the runner .exe),' -ForegroundColor Gray
+            Write-Host '  Drag your runner .exe (vodka.exe, larp.exe, ...) into this window and press Enter,' -ForegroundColor Gray
+            Write-Host '  or paste its folder''s path (in File Explorer: click the address bar, copy it).' -ForegroundColor Gray
         }
-        Write-Host '  B = browse for the folder, C = cancel.' -ForegroundColor Gray
+        Write-Host '  B = pick the folder in a window, S = search all drives, C = cancel.' -ForegroundColor Gray
         $ans = Read-PromptLine '  Runner folder'
         if ($null -eq $ans) { return $null }
         $a = $ans.Trim()
         if ($a -ieq 'c' -or $a -ieq 'cancel') { return $null }
+        if ($a -ieq 's') { $cands = Find-RunnerFolders -AllDrives; continue }
         $raw = $null
         if ($a -ieq 'b') { $raw = Show-FolderPicker }
         elseif ($a -match '^\d+$' -and [int]$a -ge 1 -and [int]$a -le $cands.Count) { $raw = $cands[[int]$a - 1] }
@@ -248,11 +312,11 @@ function Select-RunnerFolder {
         $dir = Resolve-RunnerDir $raw
         if ($null -eq $dir) { Write-Err "That folder doesn't exist: $raw"; continue }
         if (Test-LooksLikeGameData $dir) {
-            Write-Err "That's the game's own files folder (.rpf files). Pick your runner's folder instead (for example Larp\bin)."
+            Write-Err "That's the GTA VI game files folder (.rpf files). Pick the folder of the program you start the game with (vodka.exe, larp.exe, ...)."
             continue
         }
         if ((Get-RunnerExesInDir $dir).Count -eq 0) {
-            Write-Warn "No known runner .exe in $dir"
+            Write-Warn "No runner .exe (vodka.exe, larp.exe, ...) in $dir or in the folders inside it."
             if (-not (Read-YesNo '  Use this folder anyway (a renamed or new runner)?' $false)) { continue }
         }
         return $dir

@@ -13,11 +13,14 @@ QUICK START
 For GTA VI 1.0.2.1 on Windows with a VISE-compatible runner. Using Frontier? Read
 the Frontier setup instructions first.
 
-1. Close the game. Extract the whole ZIP outside your game and runner folders.
-   Keep plugins and SOURCE.txt next to Install-GTA6-Custom-Radio.cmd. Run that
-   file from the extracted folder.
-2. Choose [1] Install / Update and select your runner folder. At the VISE prompt,
-   choose 1 for a fresh install or 2 to keep a working VISE.
+1. Close the game and its launcher. Run Install-GTA6-Custom-Radio.cmd from this
+   extracted folder (keep it next to plugins and SOURCE.txt). Don't copy this
+   folder into your game: the installer puts the files where they belong.
+2. Type 1 (Install / Update) and press Enter. Then type the number of your
+   runner in the list: the program you start GTA VI with (vodka.exe, larp.exe,
+   vesper.exe, victory.exe, ...). Not listed? Drag your runner's .exe into the
+   installer window and press Enter. At the VISE prompt, choose 1 for a fresh
+   install or 2 if VISE already works in your runner.
 3. Add music. Start the game and open Pause > Custom Radio Settings > Sources >
    Local Files > Open Music Folder. Drop in your songs or choose another source.
 4. Tune in. Get in a car and select Custom on the radio wheel. With the wheel
@@ -330,10 +333,12 @@ and button graphics.
 INSTALL OR UPDATE
 -----------------
 
-Close the game. On the first screen, choose [1] Install / Update. Select the
-folder containing your runner executable, paste the path or press B to browse. You
-can also drag the folder or executable onto the installer. For Larp, the parent
-folder works too.
+Close the game and its launcher. Run the installer and type 1 (Install /
+Update). The installer lists the runners it finds on this PC; type the number of
+the one you play with. Not listed? Drag your runner's .exe (vodka.exe, larp.exe,
+...) into the installer window and press Enter, paste the folder's path, type B
+to pick the folder in a window or S to search all drives. A folder above the
+runner works too; the GTA VI game files folder (.rpf files) doesn't.
 
 - Standalone installer: Downloads the latest public radio release each time you
   run it.
