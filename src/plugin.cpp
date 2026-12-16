@@ -202,6 +202,7 @@ struct Config {
     bool hide_uninstalled = true;                     // a source whose app is missing stays hidden (Spotify, TIDAL)
     bool playlist_stations = false;                   // wheel mode: each playlist its own wheel station, no Custom
     int playlist_slots = 8;                           // playlist_stations: how many stations (1..8)
+    bool playlist_custom = true;                      // playlist_stations: Custom stays on the wheel for the other sources
     float spotify_boost = 0.0f;                       // dB on top of Spotify's automatic level
     float apple_music_boost = 0.0f;                   // dB on top of Apple Music's automatic level
     float music_boost = 6.0f;                         // dB on Custom heard through the game (game_sound=1)
@@ -240,13 +241,17 @@ const char kDefaultIni[] =
     "; wheel mode: name shown on the radio wheel\n"
     "station_name=Custom\n"
     "; wheel mode: 1 = every playlist (Subsonic, Plex, YouTube) is its own station on the radio wheel,\n"
-    ";   in place of Custom. Libraries, starred songs, your music folder and streaming apps are left\n"
-    ";   out, and wheel-stations.txt is not used. Restart the game after changing it.\n"
+    ";   next to Custom (see playlist_custom). wheel-stations.txt is not used. Restart the game after\n"
+    ";   changing it.\n"
     "playlist_stations=0\n"
     "; with playlist_stations=1: how many playlist stations the wheel gets (1 to 8). With more playlists\n"
     ";   than stations, the next-source button on a playlist station moves it to the next playlist that\n"
     ";   isn't on the wheel, and the station takes that playlist's name. The wheel keeps your choices.\n"
     "playlist_slots=8\n"
+    "; with playlist_stations=1: 1 = Custom stays on the wheel too, for your other sources (libraries,\n"
+    ";   starred songs, music folder, streaming apps); its next-source button skips the playlists.\n"
+    ";   0 = only the playlist stations.\n"
+    "playlist_custom=1\n"
     "; 1 = Custom is played by the game's own sound engine (car, speakers, outside: real direction,\n"
     ";     distance, walls). Needs custom-index.lsix next to this file; dj-index.lsix there also keeps\n"
     ";     the DJ quiet on Custom. 0 = the plugin plays it itself (the settings marked [own player]).\n"
@@ -719,6 +724,7 @@ Config parse_config(const std::string& text)
         else if (k == "HIDE_UNINSTALLED") c.hide_uninstalled = atoi(v.c_str()) != 0;
         else if (k == "PLAYLIST_STATIONS") c.playlist_stations = atoi(v.c_str()) != 0;
         else if (k == "PLAYLIST_SLOTS") c.playlist_slots = std::clamp(atoi(v.c_str()), 1, 8);
+        else if (k == "PLAYLIST_CUSTOM") c.playlist_custom = atoi(v.c_str()) != 0;
         else if (k == "YOUTUBE_AUTO_DOWNLOAD") c.yt_auto_download = atoi(v.c_str()) != 0;
         else if (k == "YOUTUBE_AUTO_UPDATE") c.yt_auto_update = atoi(v.c_str()) != 0;
         else if (k == "YOUTUBE_CACHE_MB") c.yt_cache_mb = atoi(v.c_str());
@@ -1763,6 +1769,9 @@ static bool play_extra(const ExtraStation& x) {
     logf("custom-radio: wheel station \"%s\" plays \"%s\"",x.name.c_str(),narrow(g_engine.station_name(i)).c_str());
     return true;
 }
+static bool playlist_source(int i);
+static bool custom_plays_others();
+static bool custom_source_ok(int i);
 // The player's radio moved to station slot (-1 = a game station, 0 = Custom, 1.. = an extra station).
 static void tune_mod_station(int slot) {
     g_tuned_slot=slot;
@@ -1783,6 +1792,14 @@ static void tune_mod_station(int slot) {
             if(!g_saved_id.empty() && source_ids[k]==g_saved_id)i=k;
         if(i<0 && g_saved_station>=0 && g_saved_station<(int)g_engine.station_count())i=g_saved_station;
         if(i>=0 && i!=g_engine.station_index() && g_engine.select_station(i))g_source_ms=GetTickCount64();
+    }
+    // playlist_stations with Custom kept: Custom plays the other sources, never a playlist.
+    if(slot==0 && custom_plays_others() && !custom_source_ok(g_engine.station_index())){
+        for(int i=0,n=(int)g_engine.station_count();i<n;++i)
+            if(custom_source_ok(i)){
+                if(g_engine.select_station(i))g_source_ms=GetTickCount64();
+                break;
+            }
     }
 }
 
@@ -2019,6 +2036,34 @@ static bool playlist_source(int i) {
         return name != "LIBRARY" && name != "STARRED";
     }
     return g_engine.station_youtube(i);
+}
+
+// playlist_stations with playlist_custom: Custom stays on the wheel and plays the sources that aren't
+// playlists (each playlist has its own station).
+static bool custom_plays_others() {
+    return g_cfg.wheel_mode && g_cfg.playlist_stations && g_cfg.playlist_custom;
+}
+static bool custom_source_ok(int i) {
+    return i >= 0 && i < (int)g_engine.station_count() && !g_engine.station_off(i) && !playlist_source(i);
+}
+// How many sources Custom's next / previous source button goes through.
+static int custom_source_count() {
+    if (!custom_plays_others()) return g_engine.visible_count();
+    int n = 0;
+    for (int i = 0, c = (int)g_engine.station_count(); i < c; ++i) n += custom_source_ok(i);
+    return n;
+}
+// Custom's next (dir 1) or previous (dir -1) source; with playlist stations, playlists are skipped.
+static void switch_custom_source(int dir) {
+    if (!custom_plays_others()) {
+        if (dir > 0) g_engine.next_station(); else g_engine.prev_station();
+        return;
+    }
+    const int n = (int)g_engine.station_count(), cur = g_engine.station_index();
+    for (int step = 1; step <= n; ++step) {
+        const int i = (((cur < 0 ? 0 : cur) + dir * step) % n + n) % n;
+        if (i != cur && custom_source_ok(i)) { g_engine.select_station(i); return; }
+    }
 }
 
 // playlist_stations: is source i on a playlist station other than number `except` (-1 = any)?
@@ -2495,8 +2540,8 @@ void VISE_CALL on_tick(void*, double dt)
         (g_game_sound && !in_vehicle && fm::game_audio_custom_heard(10000));
     if ((k_next || k_prev) && custom_selected_prev && step_playlist_slot(k_next ? 1 : -1)) {
         // a playlist station took the press
-    } else if ((k_next || k_prev) && custom_selected_prev && g_engine.visible_count() > 1) {
-        if (k_next) g_engine.next_station(); else g_engine.prev_station();
+    } else if ((k_next || k_prev) && custom_selected_prev && custom_source_count() > 1) {
+        switch_custom_source(k_next ? 1 : -1);
         resume_after_pause("switched source");
         announce();
         remember_source();
@@ -2979,9 +3024,8 @@ void VISE_CALL on_tick(void*, double dt)
         const bool source_back = held_on_wheel.prev_source && !held_on_wheel.next_source && !wheel_next_source;
         if (any_source && step_playlist_slot(source_back ? -1 : 1)) {
             menu_source_ms = g_source_ms;
-        } else if (g_engine.visible_count() > 1 && any_source) {
-            if (source_back) g_engine.prev_station();
-            else g_engine.next_station();
+        } else if (custom_source_count() > 1 && any_source) {
+            switch_custom_source(source_back ? -1 : 1);
             resume_after_pause("switched source");
             announce();
             remember_source();
@@ -3047,7 +3091,15 @@ void VISE_CALL on_tick(void*, double dt)
         o.game_h = g_game_h;
         o.wheel_open = g_cfg.show_controls && input && (wheel_visible || speaker);
         if (o.wheel_open) {
-            o.controls = controls_list(g_custom_live,speaker);
+            // The source button's reach: a playlist station steps through the playlists not on the
+            // wheel; Custom through its own sources.
+            int sources = custom_source_count();
+            if (g_cfg.playlist_stations && g_tuned_slot > 0) {
+                int playlists = 0;
+                for (int i = 0, c = (int)g_engine.station_count(); i < c; ++i) playlists += playlist_source(i);
+                sources = playlists > (int)g_extras.size() ? 2 : 1;
+            }
+            o.controls = controls_list(g_custom_live,speaker,sources);
             o.controls_title = (g_custom_live || speaker) ? "CUSTOM RADIO CONTROLS" : "RADIO CONTROLS";
         }
         o.source_ms = std::max(g_source_ms, g_note_ms);
@@ -3461,9 +3513,10 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     // Extra wheel stations (wheel-stations.txt).
     write_text_if_missing(dir + L"\\wheel-stations.txt", kDefaultWheelStations);
     if (g_cfg.wheel_mode && g_cfg.playlist_stations) {
-        fm::wheel_set_custom_hidden(true);
-        logf("custom-radio: playlist_stations=1: every playlist gets its own wheel station and Custom stays off the "
-             "wheel (wheel-stations.txt is not used)");
+        fm::wheel_set_custom_hidden(!g_cfg.playlist_custom);
+        logf("custom-radio: playlist_stations=1: every playlist gets its own wheel station; Custom %s "
+             "(wheel-stations.txt is not used)",
+             g_cfg.playlist_custom ? "stays on the wheel for the other sources" : "stays off the wheel");
     } else if (g_cfg.wheel_mode) {
         g_extras = load_wheel_stations(dir + L"\\wheel-stations.txt");
     }

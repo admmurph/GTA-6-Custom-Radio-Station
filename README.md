@@ -102,7 +102,9 @@ Songs play as they are on the server when the mod can decode them; others (Opus,
 
 ### Playlists on the wheel
 
-Turn on **Settings → Music sources → Playlists on the wheel** (`playlist_stations=1` in `radio.ini`) and restart the game. Custom leaves the wheel, and playlist stations take its place, each named after the playlist it plays. Subsonic, Plex and YouTube playlists count; libraries, starred songs, your music folder and the streaming apps stay off the wheel.
+Turn on **Settings → Music sources → Playlists on the wheel** (`playlist_stations=1` in `radio.ini`) and restart the game. Every playlist gets its own station, named after the playlist it plays. Subsonic, Plex and YouTube playlists count.
+
+Custom stays on the wheel next to them for your other sources (libraries, starred songs, your music folder, the streaming apps); its next source button skips the playlists. To have only the playlist stations, turn off **Custom with playlists** (`playlist_custom=0`).
 
 **Playlist stations** (`playlist_slots`, 1 to 8, default 8) sets how many stations the wheel gets. With more playlists than stations, tune a playlist station and press next source (or previous source): the station moves to the next playlist that isn't on the wheel and takes its name. The wheel keeps your choices for the next session. Playlists that load after the game starts (a server's playlists, a YouTube link added in game) fill empty stations as they arrive. With the setting off, `wheel-stations.txt` can still put chosen sources on the wheel next to Custom.
 

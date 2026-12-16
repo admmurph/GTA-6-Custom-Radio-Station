@@ -169,10 +169,13 @@ PLAYLISTS ON THE WHEEL
 ~~~~~~~~~~~~~~~~~~~~~~
 
 Turn on Settings > Music sources > Playlists on the wheel (playlist_stations=1
-in radio.ini) and restart the game. Custom leaves the wheel, and playlist
-stations take its place, each named after the playlist it plays. Subsonic, Plex
-and YouTube playlists count; libraries, starred songs, your music folder and
-the streaming apps stay off the wheel.
+in radio.ini) and restart the game. Every playlist gets its own station, named
+after the playlist it plays. Subsonic, Plex and YouTube playlists count.
+
+Custom stays on the wheel next to them for your other sources (libraries,
+starred songs, your music folder, the streaming apps); its next source button
+skips the playlists. To have only the playlist stations, turn off Custom with
+playlists (playlist_custom=0).
 
 Playlist stations (playlist_slots, 1 to 8, default 8) sets how many stations
 the wheel gets. With more playlists than stations, tune a playlist station and
