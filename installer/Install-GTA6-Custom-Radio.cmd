@@ -31,7 +31,7 @@ exit /b %GTA6CR_EXIT%
 # GTA6 Custom Radio installer.
 #  - Optionally installs or updates VISE (letilav0/VISE): downloads the latest VISE Runner Bundle and runs VISE's own
 #    installer (Install-VISE.cmd /install), so VISE's files go exactly where VISE puts them.
-#  - Installs or updates GTA6 Custom Radio (kunaiss/GTA-6-Custom-Radio-Station) from the accompanying ZIP or, for the standalone installer, its latest release.
+#  - Installs or updates GTA6 Custom Radio (admmurph/GTA-6-Custom-Radio-Station, a fork of kunaiss/GTA-6-Custom-Radio-Station) from the accompanying ZIP or, for the standalone installer, its latest release.
 #    Your settings (radio.ini), YouTube links, music, logo and cache are never overwritten.
 # Usage: double-click for the menu, drag your runner folder onto this file, or
 #        Install-GTA6-Custom-Radio.cmd /install "<runner folder>" [/skipvise]  |  /uninstall "<runner folder>"  |  /help
@@ -42,10 +42,10 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch { }
 
-$MOD_REPO      = 'kunaiss/GTA-6-Custom-Radio-Station'
+$MOD_REPO      = 'admmurph/GTA-6-Custom-Radio-Station'
 $MOD_ASSET     = 'GTA6-Custom-Radio.zip'
-$MOD_PAGE      = 'https://github.com/kunaiss/GTA-6-Custom-Radio-Station'
-$MOD_ISSUES    = 'https://github.com/kunaiss/GTA-6-Custom-Radio-Station/issues'
+$MOD_PAGE      = 'https://github.com/admmurph/GTA-6-Custom-Radio-Station'
+$MOD_ISSUES    = 'https://github.com/admmurph/GTA-6-Custom-Radio-Station/issues'
 $VISE_REPO     = 'letilav0/VISE'
 $VISE_ASSET_RE = '^VISE-Runner-Bundle-.*-windows-x64\.zip$'
 $DATA_NAME     = 'gta6-custom-radio'               # the mod's folder in plugins\
