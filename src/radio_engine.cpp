@@ -1312,6 +1312,11 @@ void RadioEngine::worker()
                         yt_preload(narrow(s.name), upcoming);
                     }
                     if (server_track(t.id)) {
+                        // The server's names are known before the song is fetched: show them now, so
+                        // the wheel's song lines change with the station, not after the download.
+                        // open_server_song gives the source these same names.
+                        if (!t.title.empty())
+                            publish_title(t.artist.empty() ? t.title : t.artist + " - " + t.title, t.title, t.artist);
                         src = open_server_song(t, [&] { return !quit_ && station_gen_.load() == gen && station_.load() == st; });
                         if (!src && (quit_ || station_gen_.load() != gen || station_.load() != st)) break;   // you moved on
                     } else {
