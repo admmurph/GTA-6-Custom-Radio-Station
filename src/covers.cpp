@@ -240,9 +240,9 @@ void covers_wheel(bool open)
     const unsigned long long now = now_ms();
     if (open && !g_open) { g_open_ms = now; g_open_checked = false; }
     g_open = open;
-    // Four seconds into an opening the wheel has loaded its logos: a cover named before the opening and
-    // still asked for whose spare was never read is on a texture the game had already.
-    if (g_open_checked || !open || now < g_open_ms + 4000) return;
+    // Two and a half seconds into an opening the wheel has loaded its logos: a cover named before the
+    // opening and still asked for whose spare was never read is on a texture the game had already.
+    if (g_open_checked || !open || now < g_open_ms + 2500) return;
     g_open_checked = true;
     std::lock_guard<std::mutex> lk(g_mu);
     for (auto& [key, c] : g_covers) {

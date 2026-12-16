@@ -32,6 +32,11 @@ bool text_hook_set_song(const std::string& title, const std::string& artist);
 // Custom's current song title (artist = false) or artist (artist = true) label, or 0 for none.
 // Safe from any thread.
 uint32_t text_hook_song_label(bool artist);
+// One of our stations' own song lines (station hash: Custom's or an extra station's): the song it
+// plays, kept for when the radio comes back to it. Game thread.
+bool text_hook_set_station_song(uint32_t station, const std::string& title, const std::string& artist);
+// That station's line label (0 = none); false when the station has no song lines yet.
+bool text_hook_station_song(uint32_t station, bool artist, uint32_t& label);
 // GetTickCount64() of the last frame the radio wheel was on screen (0 = never).
 unsigned long long text_hook_wheel_open_ms();
 // The game's own text for a label (e.g. a game station's song line), "" if there is none. Needs

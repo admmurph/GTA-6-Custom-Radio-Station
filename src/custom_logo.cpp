@@ -18,6 +18,7 @@
 #include <cstring>
 #include <cwchar>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -571,10 +572,20 @@ bool parse_pack(const std::wstring& path, std::vector<LogoSpare>& out, std::stri
     for (uint32_t k = 0; k < n2 && !want; ++k)
         if (locate(rd64le(d, ents + 16 * k + 8)) == kLogoOffset) want = rd64le(d, ents + 16 * k);
     if (!want) { error = "the logo was not found in the pack (another game version?)"; return false; }
+    // Some 16 KiB chunks start more than one texture, and the index doesn't say which block is whose:
+    // only textures alone in their chunk (one texture, one block) are offered as spares.
+    std::map<uint64_t, int> textures_in;
+    for (uint32_t k = 0; k < n2; ++k) ++textures_in[(rd64le(d, ents + 16 * k + 8) & 0xFFFFF) >> 2];
+    auto blocks_in = [&](uint64_t c) {
+        const auto lo = std::lower_bound(chunk.begin(), chunk.end() - 1, c);
+        return std::upper_bound(lo, chunk.end() - 1, c) - lo;
+    };
     out.clear();
     for (uint32_t k = 0; k < n2; ++k) {
         if (rd64le(d, ents + 16 * k) != want) continue;
-        const uint64_t off = locate(rd64le(d, ents + 16 * k + 8));
+        const uint64_t a = rd64le(d, ents + 16 * k + 8), c = (a & 0xFFFFF) >> 2;
+        if (textures_in[c] != 1 || blocks_in(c) != 1) continue;
+        const uint64_t off = locate(a);
         if (off && off != kLogoOffset) out.push_back({rd64le(d, ids + 8 * k), off});
     }
     return true;

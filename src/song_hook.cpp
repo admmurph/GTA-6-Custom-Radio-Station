@@ -109,7 +109,11 @@ uint32_t answer(int which, const uint64_t* entity)
     const bool known_car = lo == g_veh_lo.load(std::memory_order_relaxed) && hi == g_veh_hi.load(std::memory_order_relaxed);
     if (!player && !known_car) g_last_radio_answer_ms.store(GetTickCount64(), std::memory_order_relaxed);
     if (!text_hook_ready()) return r;
-    const uint32_t label = text_hook_song_label(which == 1);
+    // The asked radio's station's own lines when it has them: right the moment the radio lands on a
+    // station, before the plugin has switched its player.
+    uint32_t label = 0;
+    if (!g_station_of || !text_hook_station_song(station_of(entity), which == 1, label))
+        label = text_hook_song_label(which == 1);
     if (label) {
         g_answered.fetch_add(1, std::memory_order_relaxed);
         g_last_answer_ms.store(GetTickCount64(), std::memory_order_relaxed);

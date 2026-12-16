@@ -2402,11 +2402,12 @@ void announce()
 // cover (a spare logo texture; see covers.hpp) as its logo; others keep the logo they were given.
 // The wheel reads logos when it opens, so a change shows at the next opening.
 double g_cover_check = 0.0;
+bool g_car_wheel_open = false;   // the car's radio wheel is on screen (set by the input step)
 std::map<uint32_t, uint64_t> g_station_logo;   // each extra station's own logo, before any cover
 
 static void update_covers(double dt) {
     if (!g_cfg.wheel_mode || g_extras.empty()) return;
-    fm::covers_wheel(GetTickCount64() - fm::text_hook_wheel_open_ms() < 300);
+    fm::covers_wheel(g_car_wheel_open);
     if ((g_cover_check -= dt) > 0.0) return;
     g_cover_check = 0.5;
     if (!fm::wheel_all_on_wheel()) return;
@@ -2647,6 +2648,11 @@ void VISE_CALL on_tick(void*, double dt)
                 const std::string title = np.text.empty() ? std::string() : cut_text(np.title);
                 const std::string artist = np.text.empty() ? std::string() : cut_text(np.artist);
                 fm::text_hook_set_song(title, artist);
+                // The station this song belongs to keeps it for the wheel (see text_hook_station_song).
+                // It is what the radio's station plays, whichever of ours it is on.
+                const uint32_t station = g_tuned_slot == 0 ? fm::kCustomHash
+                                        : g_tuned_slot > 0 ? fm::wheel_station_hash(g_tuned_slot) : 0;
+                if (station) fm::text_hook_set_station_song(station, title, artist);
             }
         }
     }
@@ -2851,6 +2857,7 @@ void VISE_CALL on_tick(void*, double dt)
         blocked_since=now+28000;
     }
     const bool wheel_open=menu_open && in_vehicle;
+    g_car_wheel_open=wheel_open;
     const bool speaker_input=menu_open && !in_vehicle;
     WheelHolds::Fired held_on_wheel;
     {

@@ -59,6 +59,20 @@ SongText g_song[2] = {{0x20, {0x2000, 0x2400}, 0, {0}}, {0x30, {0x2800, 0x2C00},
 std::atomic<bool> g_song_ready{false};
 uint32_t g_song_n = 0;
 
+// Each of our stations' own song lines (the song it plays, or will resume when the radio moves to it),
+// so the wheel names the right song the moment the radio lands on the station. Same scheme as g_song;
+// per station 0x1000 bytes: title object +0, artist object +0x10, buffers +0x200/+0x600 (title) and
+// +0xA00/+0xE00 (artist).
+constexpr int kStationSongs = 12;
+constexpr size_t kStationSongStride = 0x1000;
+constexpr uint32_t kStationTextIdBase = 8800000;
+uint8_t* g_smem = nullptr;
+std::atomic<uint32_t> g_sstation[kStationSongs] = {};
+std::atomic<uint32_t> g_slabel[kStationSongs][2] = {};
+int g_sactive[kStationSongs][2] = {};
+std::atomic<int> g_sn{0};
+uint32_t g_ssong_n = 0;
+
 // Writes text into a 0x400-byte buffer in the template's encoding. Returns false if it can't be encoded.
 bool write_text(uint8_t* str, const std::string& text)
 {
@@ -120,6 +134,10 @@ void* __fastcall detour(uint32_t dict, uint32_t hash)
         for (const SongText& s : g_song) {
             if (hash && hash == s.label.load(std::memory_order_acquire)) return g_mem + s.obj;
         }
+        for (int i = 0, n = g_sn.load(std::memory_order_acquire); i < n; ++i)
+            for (int k = 0; k < 2; ++k)
+                if (hash && hash == g_slabel[i][k].load(std::memory_order_acquire))
+                    return g_smem + i * kStationSongStride + k * 0x10;
     }
     if(((hash & 0xfffff000u)==0xc6ad0000u || hash==0x7021d371u) &&
        menu_dictionary.load(std::memory_order_acquire)){
@@ -399,6 +417,57 @@ bool text_hook_set_song(const std::string& title, const std::string& artist)
         s.label.store(joaat(b), std::memory_order_release);
     }
     return true;
+}
+
+bool text_hook_set_station_song(uint32_t station, const std::string& title, const std::string& artist)
+{
+    if (!station || !g_fake.load() || !g_kind || !g_song_ready.load()) return false;
+    if (!g_smem) {
+        g_smem = static_cast<uint8_t*>(VirtualAlloc(nullptr, kStationSongs * kStationSongStride, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (!g_smem) return false;
+    }
+    int n = g_sn.load(), i = 0;
+    while (i < n && g_sstation[i].load() != station) ++i;
+    if (i == n) {
+        if (n >= kStationSongs) return false;
+        uint8_t* e = g_smem + i * kStationSongStride;
+        memset(e, 0, kStationSongStride);
+        for (int k = 0; k < 2; ++k) {
+            memcpy(e + k * 0x10, g_mem + g_song[k].obj, 0x10);   // vtable + text pointer (the model)
+            const uint64_t bp = (uint64_t)(uintptr_t)(e + 0x200 + k * 0x800);
+            memcpy(e + k * 0x10 + 8, &bp, 8);
+            g_sactive[i][k] = 0;
+            g_slabel[i][k].store(0);
+        }
+        g_sstation[i].store(station, std::memory_order_release);
+        g_sn.store(n + 1, std::memory_order_release);
+    }
+    uint8_t* e = g_smem + i * kStationSongStride;
+    const uint32_t id = kStationTextIdBase + (g_ssong_n++ % 100000);
+    const std::string* text[2] = {&title, &artist};
+    for (int k = 0; k < 2; ++k) {
+        if (text[k]->empty()) { g_slabel[i][k].store(0, std::memory_order_release); continue; }
+        const int next = g_sactive[i][k] ^ 1;
+        uint8_t* buf = e + 0x200 + k * 0x800 + next * 0x400;
+        if (!write_text(buf, *text[k])) { g_slabel[i][k].store(0, std::memory_order_release); continue; }
+        InterlockedExchange64(reinterpret_cast<volatile LONG64*>(e + k * 0x10 + 8), (LONG64)(uintptr_t)buf);
+        g_sactive[i][k] = next;
+        char b[16];
+        snprintf(b, sizeof b, "%u%c", id, k == 0 ? 'S' : 'A');
+        g_slabel[i][k].store(joaat(b), std::memory_order_release);
+    }
+    return true;
+}
+
+bool text_hook_station_song(uint32_t station, bool artist, uint32_t& label)
+{
+    if (!station || !g_song_ready.load(std::memory_order_acquire)) return false;
+    for (int i = 0, n = g_sn.load(std::memory_order_acquire); i < n; ++i)
+        if (g_sstation[i].load(std::memory_order_acquire) == station) {
+            label = g_slabel[i][artist ? 1 : 0].load(std::memory_order_acquire);
+            return true;
+        }
+    return false;
 }
 
 uint32_t text_hook_song_label(bool artist)
