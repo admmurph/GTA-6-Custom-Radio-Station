@@ -2938,8 +2938,9 @@ void VISE_CALL on_tick(void*, double dt)
                      slot == 0 ? " = Custom" : slot > 0 ? " = wheel station " : "",
                      slot > 0 && extra_at(slot) ? extra_at(slot)->name.c_str() : "", fm::wheel_custom_is_current() ? 1 : 0);
                 g_last_station_hash = h;
-                if (h != 0 && slot != g_tuned_slot) tune_mod_station(slot);
             }
+            // The car's station (also when a speaker outside had moved Custom to another of its stations).
+            if (h != 0 && fm::wheel_slot_of(h) != g_tuned_slot) tune_mod_station(fm::wheel_slot_of(h));
             // An extra station tuned before its source arrived (a playlist still loading): play it once there.
             if (g_extra_wait && g_extra_wait == g_tuned_slot && (g_extra_retry -= dt) <= 0.0) {
                 g_extra_retry = 1.0;
@@ -3183,6 +3184,8 @@ void VISE_CALL on_tick(void*, double dt)
             g_radio_found = false;
             std::vector<std::pair<uint64_t, uint64_t>> on_custom;
             bool custom_in_range = false;   // a speaker on Custom close enough to hear (game sound)
+            int near_slot = -1;             // the nearest speaker on one of our stations: which one
+            float near_d = 1e30f;
             static std::vector<std::pair<fm::RadioObject, long long>> s_seen;   // last state per object, for the log
             for (const fm::RadioObject& o : fm::radio_objects_list()) {
                 const vise::NativeHandle h{o.lo, o.hi};
@@ -3198,9 +3201,9 @@ void VISE_CALL on_tick(void*, double dt)
                     if (on && fm::is_mod_station(st)) {
                         on_custom.push_back({o.lo, o.hi});
                         // Far-away speakers on Custom don't keep your music running.
-                        if (g_game_sound && !custom_in_range &&
-                            dist(me, inv.call<vise::Vec3>(N::ENTITY::GET_ENTITY_COORDS, h, false)) <= kSpeakerHearing)
-                            custom_in_range = true;
+                        const float d = dist(me, inv.call<vise::Vec3>(N::ENTITY::GET_ENTITY_COORDS, h, false));
+                        if (g_game_sound && d <= kSpeakerHearing) custom_in_range = true;
+                        if (d <= std::max(kSpeakerHearing, g_cfg.radio_range) && d < near_d) { near_d = d; near_slot = fm::wheel_slot_of(st); }
                     }
                     if (on && fm::is_mod_station(st) && !g_game_sound) {
                         p = inv.call<vise::Vec3>(N::ENTITY::GET_ENTITY_COORDS, h, false);
@@ -3220,6 +3223,13 @@ void VISE_CALL on_tick(void*, double dt)
             if (s_seen.size() > 64) s_seen.erase(s_seen.begin(), s_seen.begin() + 32);
             fm::song_hook_set_radios(on_custom);
             g_custom_speaker_near = custom_in_range;
+            // On foot (not hearing your car from outside): the nearest speaker's station picks the music.
+            // A speaker on a playlist station plays that playlist, not Custom's source.
+            if (!in_vehicle && src_kind != 1 && near_slot >= 0 && near_slot != g_tuned_slot) {
+                const ExtraStation* x = extra_at(near_slot);
+                logf("custom-radio: the speaker near you is on %s", near_slot == 0 ? "Custom" : x ? x->name.c_str() : "a wheel station");
+                tune_mod_station(near_slot);
+            }
         }
         if (g_radio_found) {
             const float range = std::max(5.0f, g_cfg.radio_range);
