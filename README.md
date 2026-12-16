@@ -2,7 +2,7 @@
 
 Add your own station to GTA VI's radio wheel. Play local music, YouTube playlists, Plex, a Subsonic server or Spotify. With game audio on, you can hear the music coming from your car, muffled through closed doors and fading as you walk away.
 
-Rename the station, change controls and manage music from the pause menu. Add your own [station logo](#station-logo) with a single image file. Tune in from a car or a speaker, or let other drivers and shops pick Custom too. Custom doesn't add in-game DJ breaks or commercials.
+Give every playlist its own station on the wheel, with the playlist's cover as its logo ([Playlists on the wheel](#playlists-on-the-wheel)). Rename the station, change controls and manage music from the pause menu. Add your own [station logo](#station-logo) with a single image file. Tune in from a car or a speaker, or let other drivers and shops pick Custom too. Custom doesn't add in-game DJ breaks or commercials.
 
 **[Download installer](https://github.com/admmurph/GTA-6-Custom-Radio-Station/releases/latest/download/Install-GTA6-Custom-Radio.cmd)** · [Download ZIP](https://github.com/admmurph/GTA-6-Custom-Radio-Station/releases/latest/download/GTA6-Custom-Radio.zip) · [What's new](.github/release_notes.md) · [All settings](SETTINGS.md)
 
@@ -89,26 +89,60 @@ Custom downloads songs from your server as you play and fetches the next one ahe
 
 ### Subsonic (Navidrome, Gonic, Airsonic, Ampache, ...)
 
-Works with any server that speaks the Subsonic API, the one players like Supersonic, Feishin and DSub connect to. Start the game once, then open `subsonic.txt` in your [radio folder](#where-your-files-live). Fill in `server=` with the address you give your player app, for example `http://127.0.0.1:4533` for Navidrome on this PC (include the path if the server is under one). Fill in `user=` and `password=`, or `apikey=` on servers that hand out OpenSubsonic API keys. The password is sent as a salted token, not as itself. **Keep `subsonic.txt` private.**
+Works with any server that speaks the Subsonic API, the one players like Supersonic, Feishin and DSub connect to: Navidrome, Gonic, Airsonic-Advanced, Ampache, LMS, Funkwhale and others.
 
-Choose what to put on the wheel, then restart the game:
+1. Start the game once. This creates `subsonic.txt` in your [radio folder](#where-your-files-live).
+2. Fill in `server=` with the address you give your player app, with its port. Include the path if the server is under one.
+3. Fill in `user=` and `password=`, or `apikey=` on servers that hand out OpenSubsonic API keys. The password is sent as a salted token, not as itself. If the server can't check tokens (LDAP accounts, for example), the mod falls back to the older password form. Your login details never go into `radio.log`. **Keep `subsonic.txt` private.**
+4. Below the login, list the music you want, one source per line, then restart the game:
+   - `*` for every playlist, one source each (the default when no line is given).
+   - `library` for all the music on the server as one shuffled source.
+   - `starred` for your starred songs.
+   - A playlist's name to include only that playlist.
 
-- `*` for all playlists, one source per playlist.
-- `library` for your whole library as one source.
-- `starred` for your starred songs.
-- One playlist name per line to include only those playlists.
+For example, for Navidrome on this PC:
 
-Songs play as they are on the server when the mod can decode them; others (Opus, APE, surround and so on) are converted to MP3 by the server. Subsonic has its own cache in `cache\subsonic`, sized with `cache_mb` in `subsonic.txt` (default **2048 MiB**).
+```
+server=http://127.0.0.1:4533
+user=me
+password=my-password
+cache_mb=2048
+
+*
+library
+starred
+```
+
+Songs are downloaded as they come up (the playing one and the next) and play like local files. Songs in a format the mod can't decode (Opus, APE, surround and so on) are converted to MP3 by the server. Subsonic has its own cache in `cache\subsonic`, sized with `cache_mb` (default **2048 MiB**).
+
+**Only playlists your account can see are listed.** Those are the playlists you own and the ones other users have made public. A playlist made by another account and kept private doesn't show up. Log in as its owner or make it public on the server. `radio.log` says how many playlists the server listed (`subsonic: N playlist(s) on the server`) and names any playlist line it couldn't find.
 
 ### Playlists on the wheel
 
-Turn on **Settings → Music sources → Playlists on the wheel** (`playlist_stations=1` in `radio.ini`) and restart the game. Every playlist gets its own station, named after the playlist it plays. Subsonic, Plex and YouTube playlists count.
+Turn on **Settings → Music sources → Playlists on the wheel** (`playlist_stations=1` in `radio.ini`) and restart the game. Every playlist gets its own station on the radio wheel, named after the playlist it plays. Subsonic, Plex and YouTube playlists count. Playlists that load after the game starts (a server's playlists, a YouTube link added in game) are added as they arrive.
 
-Custom stays on the wheel next to them for your other sources (libraries, starred songs, your music folder, the streaming apps); its next source button skips the playlists. To have only the playlist stations, turn off **Custom with playlists** (`playlist_custom=0`).
+**Custom stays too.** Custom keeps playing your other sources: libraries, starred songs, your music folder and the streaming apps. Its next / previous source button skips the playlists, since each of those has a station of its own. To have only the playlist stations, turn off **Custom with playlists** (`playlist_custom=0`).
 
-Each Subsonic and Plex playlist station shows the playlist's cover on the wheel (**Playlist covers**, `playlist_covers=1`). A new cover appears the next time the wheel opens.
+**Choosing which playlists are on the wheel.** **Playlist stations** (`playlist_slots`, 1 to 8, default 8) sets how many playlist stations the wheel gets. With more playlists than stations, tune a playlist station and press next source (or previous source). The station moves to the next playlist that isn't on the wheel and takes its name and cover. A playlist station's source button only goes through playlists. The wheel keeps your choices for the next session.
 
-**Playlist stations** (`playlist_slots`, 1 to 8, default 8) sets how many stations the wheel gets. With more playlists than stations, tune a playlist station and press next source (or previous source): the station moves to the next playlist that isn't on the wheel and takes its name. The wheel keeps your choices for the next session. Playlists that load after the game starts (a server's playlists, a YouTube link added in game) fill empty stations as they arrive. With the setting off, `wheel-stations.txt` can still put chosen sources on the wheel next to Custom.
+**Covers.** Each Subsonic and Plex playlist station shows the playlist's cover as its logo, the same picture or collage your server shows for it. YouTube playlist stations keep the standard logo. Covers are downloaded when the game starts and kept in `cache\covers`. If the server can't be reached, the last cover downloaded is used. Turn covers off with **Playlist covers** (`playlist_covers=0`).
+
+The game reads a station's name and logo only when the radio wheel opens or the highlight moves onto the station. After you switch a station to another playlist, its new name and cover appear when you scroll away and back, or the next time you open the wheel. The song and artist lines change right away.
+
+<details>
+<summary>How covers get on the wheel</summary>
+
+A station's logo on the wheel is a texture from the game's interface pack, loaded when the wheel opens. The pack has textures in the logo's format that the game never shows. Each cover takes one of those, the station names it as its logo, and when the game loads it, the mod hands the game the cover instead of the pack's picture. Nothing on disk changes. If the game doesn't load a cover's texture at a wheel opening, the cover moves to another texture. This depends on the pack's layout in GTA VI 1.0.2.1. With another game version, the stations keep their standard logo.
+
+</details>
+
+**Stations you choose.** With **Playlists on the wheel** off, list stations in `wheel-stations.txt` in your radio folder instead, one per line, as `Wheel name = source name`. Each one goes on the wheel next to Custom and plays that source. The source name is the name Custom shows for it (switch sources on Custom to see them). Up to 8 stations. Restart the game after a change.
+
+```
+Library = Subsonic Library
+Faves = Starred
+Road Trip = Road Trip
+```
 
 ## Controls
 
@@ -256,7 +290,8 @@ Larp usually keeps its executable in `bin`. If `vodka.exe` is in the main folder
 
 Close the game first.
 
-- `cache` holds downloaded YouTube songs and the separate `cache\plex` folder. Clear only the cache you want to rebuild. The mod will download those songs again.
+- `cache` holds downloaded YouTube songs and the separate `cache\plex` and `cache\subsonic` folders. Clear only the cache you want to rebuild. The mod will download those songs again.
+- `cache\covers` holds playlist covers. They download again at the next start.
 - `tools` contains YouTube helpers. Missing tools download again if `youtube_auto_download=1`.
 - `loudness.txt` stores measurements. Deleting it makes the mod measure songs again.
 - `state.ini` remembers the last station and source. Remove it only to forget those choices.
@@ -288,6 +323,12 @@ To remove the mod by hand, delete only `plugins\gta6-custom-radio.asi`.
 
 **Can I use my own logo?** Yes. Put `logo.png` next to `radio.ini` and restart.
 
+**Can each playlist be its own station?** Yes. Turn on [Playlists on the wheel](#playlists-on-the-wheel). Subsonic and Plex playlist stations also show the playlist's cover.
+
+**Why don't my Subsonic playlists show up?** Your account sees only its own playlists and public ones. See [Subsonic](#subsonic-navidrome-gonic-airsonic-ampache-). Check the `subsonic:` lines in `radio.log` for the login and the number of playlists found.
+
+**Why didn't the station's name or cover change right away?** The game reads them only when the wheel opens or you scroll onto the station. Scroll away and back, or reopen the wheel.
+
 **Will an update delete my music or settings?** No. Use **Install / Update**, not Uninstall.
 
 **Can I keep my VISE version?** Yes. Choose **Custom Radio only** at the second prompt. You still need a compatible loader.
@@ -304,6 +345,8 @@ To remove the mod by hand, delete only `plugins\gta6-custom-radio.asi`.
 | No Local Music source | Put a supported song in the active profile's `music` folder. Wait a few seconds and refresh **Sources → Local Files**. |
 | Two songs playing at once | With game audio, check both `.lsix` files match game version 1.0.2.1. With the mod's own player, check `silence_clone=1`. A brief note at the start is a [known limitation](#known-limitations). |
 | Black screen while loading | Close the game, try `custom_text=0` in `radio.ini` and restart. This disables custom station text. |
+| Subsonic plays nothing | Check `server=`, `user=` and `password=` (or `apikey=`) in `subsonic.txt` and restart. Look for `subsonic:` lines in `radio.log`: they say whether the server answered and how many playlists it listed. |
+| A playlist station shows the standard logo | YouTube playlists have no cover. For Subsonic and Plex, check `covers:` lines in `radio.log` and that **Playlist covers** is on. A new cover appears the next time the wheel opens. |
 | YouTube won't play | Check link visibility and internet access, then look for `youtube:` in the log. Check `youtube_auto_update=1`, restart and retry the link. |
 | Spotify isn't detected | Play a song and check Windows media controls. If `0x80070422` appears in the log, a required service may be disabled. Check Windows' Now Playing Session Manager (`NPSMSvc`). |
 | Spotify is silent after quitting | Play a song and check Spotify's volume and mute switch in Windows Volume Mixer. |
@@ -326,6 +369,8 @@ To remove the mod by hand, delete only `plugins\gta6-custom-radio.asi`.
 - Some players report [brief cuts](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/issues/30) or crackling. We're investigating.
 - You may hear a moment of the original song before Custom takes over. Nearby Back Country radios can lose DJ lines or swap audio with Custom when both play the same recording.
 - Linked music folders support playback but not in-game removal.
+- A station's new name or cover shows when the wheel next opens or you scroll onto the station, not while the wheel stays on it.
+- Playlist covers depend on the game's interface pack in GTA VI 1.0.2.1.
 - Some runners need the alternate settings panel instead of the native pause menu.
 - Controller wheel controls need D-pad Left held down. The game's single-press radio wheel option isn't supported for them yet.
 - The Spotify web player doesn't get game audio effects.
