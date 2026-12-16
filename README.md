@@ -27,7 +27,7 @@ For **GTA VI 1.0.2.1 on Windows** with a VISE-compatible runner. Using Frontier?
 - **Cars:** Turn off the radio to silence Custom. To leave the engine and radio running when you get out, double-tap the exit button.
 - **Speakers:** Tune a supported speaker or stereo to Custom. Its low, medium or high volume setting applies on top of Custom's volume.
 - **Pausing:** Music pauses with the game. Switching apps alone doesn't pause it by default. To change that, enable **Playback → Pause when unfocused**.
-- **Now Playing:** A card at the lower left names the song when it changes, with its picture: the album cover from Subsonic or Plex, the video thumbnail for YouTube, or the picture inside a local file. Turn the picture off with **Now playing picture** (`now_playing_art=0`).
+- **Now Playing:** A card at the lower left names the song when it changes, on Custom, your playlist stations and the game's own stations. It hides while the game is paused. Turn on **Now playing picture** (`now_playing_art=1`) to add the song's picture: the album cover from Subsonic or Plex, the video thumbnail for YouTube, or the picture inside a local file.
 - **Coming back:** Custom remembers your last music source. If your car loads on a different station, select Custom again. Spotify waits for you to request playback.
 
 ## Music sources

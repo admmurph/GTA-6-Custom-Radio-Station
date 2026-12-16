@@ -181,7 +181,7 @@ struct Config {
     float vol_bar_seconds = 2.0f;
     int   now_playing = 1;                           // "Now playing" card: 0 off, 1 after a skip, 2 every song
     float now_playing_seconds = 4.0f, now_playing_x = 0.0165f, now_playing_y = 0.695f;
-    bool now_playing_art = true;                     // the card shows the song's picture
+    bool now_playing_art = false;                    // the card shows the song's picture
     bool game_font = true;                           // the panels use the game's fonts (else Barlow)
     bool now_playing_game = true;                    // the card also for the game's own stations
     bool now_playing_paused = false;                 // the playing song on the pause menu (lower right)
@@ -417,7 +417,7 @@ const char kDefaultIni[] =
     ";   video's thumbnail for YouTube, the picture inside a local file), 0 = text only.\n"
     "now_playing=1\n"
     "now_playing_seconds=4\n"
-    "now_playing_art=1\n"
+    "now_playing_art=0\n"
     "; game_font: 1 = the Now Playing card, controls and song bar use the game's own fonts, 0 = Barlow.\n"
     "game_font=1\n"
     "; now_playing_game: 1 = the card also names the songs of the game's own stations, 0 = only Custom's.\n"

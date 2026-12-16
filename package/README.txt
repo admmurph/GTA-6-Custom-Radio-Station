@@ -181,9 +181,9 @@ Each Subsonic and Plex playlist station shows the playlist's cover on the
 wheel (Playlist covers, playlist_covers=1). A new cover appears the next time
 the wheel opens.
 
-The Now Playing card shows the song's picture: the album cover from Subsonic
-or Plex, the video's thumbnail for YouTube, or the picture inside a local
-file (Now playing picture, now_playing_art=1).
+The Now Playing card can show the song's picture: the album cover from
+Subsonic or Plex, the video's thumbnail for YouTube, or the picture inside a
+local file. Turn on Now playing picture (now_playing_art=1).
 
 Playlist stations (playlist_slots, 1 to 8, default 8) sets how many stations
 the wheel gets. With more playlists than stations, tune a playlist station and
