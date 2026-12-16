@@ -2970,18 +2970,27 @@ void VISE_CALL on_tick(void*, double dt)
             if (!game_station) {
                 g_game_song_label = 0;
                 if (!on || fm::is_mod_station(h)) { g_game_song_title.clear(); g_game_song_artist.clear(); }
-            } else if (g_cfg.now_playing_game && GetTickCount64() >= g_game_song_poll) {
+            } else if (!g_cfg.now_playing_game) {
+            } else if (GetTickCount64() >= g_game_song_poll) {
                 g_game_song_poll = GetTickCount64() + 500;
+                static bool polled = false;
+                if (!polled) { polled = true; logf("custom-radio: reading the game station's song lines for the card"); }
                 // Our own metadata lookup is not an open wheel.
                 const fm::SongLookupScope lookup;
                 const uint32_t ts = inv.call<uint32_t>(N::AUDIO::_FIND_ENTITY_RADIO_SONG_TEXT, veh);
                 const uint32_t ta = inv.call<uint32_t>(N::AUDIO::_FIND_ENTITY_RADIO_ARTIST_TEXT, veh);
                 const bool changed = ts != g_game_song_label;
                 g_game_song_label = ts;
-                const std::string title = ts ? fm::text_hook_lookup(ts) : std::string();
+                const std::string title = ts ? fm::text_hook_game_text(ts) : std::string();
                 if (changed) {
+                    static int told = 0;
+                    if (told < 12) {   // what the game answers, for the log (a few times a session)
+                        ++told;
+                        logf("custom-radio: game station %08X song label %08X -> \"%s\", artist label %08X", h, ts,
+                             title.c_str(), ta);
+                    }
                     g_game_song_title = np_cut(title);
-                    g_game_song_artist = np_cut(ta && !title.empty() ? fm::text_hook_lookup(ta) : std::string());
+                    g_game_song_artist = np_cut(ta && !title.empty() ? fm::text_hook_game_text(ta) : std::string());
                 }
                 const bool every = g_cfg.now_playing == 2 && changed;
                 if (!title.empty() && g_cfg.now_playing && (g_np_radio_ms || every)) {

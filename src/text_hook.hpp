@@ -42,6 +42,9 @@ unsigned long long text_hook_wheel_open_ms();
 // The game's own text for a label (e.g. a game station's song line), "" if there is none. Needs
 // text_hook_build first (it learns the game's text encoding). Game thread.
 std::string text_hook_lookup(uint32_t hash);
+// The game's own text for a label, looked up the way HUD::DOES_TEXT_LABEL_EXIST does (every text source,
+// under the game's text lock). Game script thread only. "" if none (or not this game build).
+std::string text_hook_game_text(uint32_t hash);
 // Stop answering Custom's label (falls back to the game's normal lookup).
 void text_hook_disable();
 
