@@ -60,6 +60,11 @@ struct UiBridge {
     void* push_font; void* pop_font;
     void(__cdecl* measure_text)(void*, const char*, uint32_t, float*, float*);
     void(__cdecl* draw_text_ex)(void*, float, float, const char*, float, float, float, float, uint32_t);
+    // VISE 0.5+: RGBA canvases we fill ourselves (see Sprite below).
+    uint32_t(__cdecl* create_canvas)(void*, uint32_t, uint32_t);
+    int(__cdecl* update_canvas)(void*, uint32_t, const uint8_t*, size_t, uint32_t);
+    int(__cdecl* draw_canvas)(void*, uint32_t, float, float, float, float, float, float, float, float);
+    void(__cdecl* destroy_canvas)(void*, uint32_t);
 };
 using SetBridgeFn = int(__cdecl*)(const UiBridge*);
 using DispatchFn = int(__cdecl*)(int);
@@ -369,6 +374,36 @@ void draw_glyph(Canvas& canvas,HFONT font,const hud::Glyph& g)
     });
 }
 
+// The HUD's faces as game_font says: the game's own (radio-menu-theme) or Barlow (fonts\).
+bool hud_game_font()
+{
+    std::lock_guard<std::mutex> lk(g_assets_mu);
+    return g_game_font;
+}
+const wchar_t* hud_face(bool heading)
+{
+    if (hud_game_font())
+        if (const auto f = hud_assets().face(heading ? 2 : 1)) return f;
+    static const bool barlow = [] {
+        const auto d = hud_assets().theme.parent_path() / L"fonts";
+        const bool a = AddFontResourceExW((d / L"Barlow-SemiBold.ttf").c_str(), FR_PRIVATE, nullptr) > 0;
+        const bool b = AddFontResourceExW((d / L"BarlowCondensed-Bold.ttf").c_str(), FR_PRIVATE, nullptr) > 0;
+        return a && b;
+    }();
+    if (barlow) return heading ? L"Barlow Condensed" : L"Barlow SemiBold";
+    return heading ? L"Bahnschrift Condensed" : L"Segoe UI Semibold";
+}
+int hud_heading_weight()
+{
+    // The theme's heading face is bold already; Barlow Condensed is asked for in bold.
+    return hud_game_font() && hud_assets().face(2) && !hud_assets().bundled[1] ? FW_NORMAL : FW_BOLD;
+}
+HFONT hud_font(bool heading, int px)
+{
+    return CreateFontW(-px, 0, 0, 0, heading ? hud_heading_weight() : FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                       CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, hud_face(heading));
+}
+
 LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_NCHITTEST) return HTTRANSPARENT;
@@ -394,6 +429,7 @@ void run()
     Canvas pcanvas, scanvas, ncanvas;
     HFONT pfont = nullptr, tfont = nullptr, hfont = nullptr, label_font = nullptr;
     int pfont_px = 0;
+    bool pfont_game = true;
     bool pvis = false, svis = false, nvis = false;
     std::string pkey, skey, nkey;
 
@@ -469,18 +505,16 @@ void run()
         // Font for the controls box and the source note, sized to the window.
         if (have) {
             const int cpx = hud::card_px(float(rc.right),float(rc.bottom));
-            if (cpx != pfont_px || !pfont || !tfont) {
+            const bool game_font = hud_game_font();
+            if (cpx != pfont_px || game_font != pfont_game || !pfont || !tfont) {
+                pfont_game = game_font;
+                font_px = 0;   // the times' font too
                 if (pfont) DeleteObject(pfont);
-                pfont = CreateFontW(-cpx, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                    ANTIALIASED_QUALITY, DEFAULT_PITCH, hud_assets().face(1)?hud_assets().face(1):L"Segoe UI Semibold");
-                // The theme heading face is already bold. Keep keycap text
-                // separate so changing the captions never changes its metrics.
-                const auto face=hud_assets().face(2);
+                pfont = hud_font(false, cpx);
+                // Keep keycap text separate so changing the captions never changes its metrics.
                 auto condensed=[&](HFONT& handle,float scale){
                     if(handle)DeleteObject(handle);
-                    handle=CreateFontW(-int(std::lround(cpx*scale)),0,0,0,face && !hud_assets().bundled[1]?FW_NORMAL:FW_BOLD,0,0,0,
-                        DEFAULT_CHARSET,OUT_TT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,
-                        face?face:L"Bahnschrift Condensed");
+                    handle=hud_font(true,int(std::lround(cpx*scale)));
                 };
                 condensed(label_font,1.15f);
                 condensed(hfont,1.28f);
@@ -581,8 +615,7 @@ void run()
         const int fpx = std::max(12, (int)std::lround(sh * s.text_size));
         if (fpx != font_px || !font) {
             if (font) DeleteObject(font);
-            font = CreateFontW(-fpx, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-                               ANTIALIASED_QUALITY, DEFAULT_PITCH, hud_assets().face(1)?hud_assets().face(1):L"Segoe UI Semibold");
+            font = hud_font(false, fpx);
             font_px = fpx;
         }
         const float vh = std::max(40.f, s.vol_h * sh), vw = std::max(4.f, bh * 1.6f);
@@ -696,8 +729,104 @@ std::string mmss2(double t)
 }
 
 HWND g_bridge_game = nullptr;
-uint32_t g_font_times = 0, g_font_ctl = 0, g_font_np = 0, g_font_head = 0, g_font_labels = 0;   // 0 = the overlay's default font
-int g_font_times_px = 0, g_font_ctl_px = 0, g_font_np_px = 0;
+
+// ---- our own pictures on VISE's overlay ----------------------------------------------------------
+// Each panel and each line of text is drawn by us (GDI, as the window overlay does) into an RGBA
+// canvas VISE shows: VISE's own font loading breaks its text (see bridge_draw). A canvas is made a
+// little bigger than needed so small changes (a time, a song title) reuse it, and uploaded only when
+// what it shows changes.
+struct Sprite {
+    uint32_t id = 0;
+    int w = 0, h = 0;
+    std::string key;
+    bool failed = false;
+};
+Sprite g_track, g_controls, g_time_l, g_time_r, g_source, g_volume;
+constexpr int kGlyphSprites = 4;
+Sprite g_glyphs[kGlyphSprites];
+const fm::UiBridge* g_sprite_bridge = nullptr;   // the bridge the canvases were made with
+fm::Canvas g_scratch;
+std::vector<uint8_t> g_rgba;
+
+void sprites_reset(const fm::UiBridge* b)
+{
+    Sprite* all[] = {&g_track, &g_controls, &g_time_l, &g_time_r, &g_source, &g_volume,
+                     &g_glyphs[0], &g_glyphs[1], &g_glyphs[2], &g_glyphs[3]};
+    for (Sprite* sp : all) {
+        if (sp->id && b && b->destroy_canvas) b->destroy_canvas(b->ctx, sp->id);
+        *sp = Sprite{};
+    }
+}
+
+// Shows sprite `sp` at x, y (its own pixel size) with alpha `a`, painting it first when `key` changed.
+// False if VISE couldn't take it (the caller then draws the plain way).
+template <class Paint>
+bool sprite_draw(const fm::UiBridge* b, Sprite& sp, const std::string& key, int w, int h, Paint paint, float x, float y,
+                 float a)
+{
+    if (w <= 0 || h <= 0 || w > 1024 || h > 1024 || sp.failed) return false;
+    if (g_sprite_bridge != b) {
+        sprites_reset(nullptr);   // a new bridge: the old canvases went with the old overlay
+        g_sprite_bridge = b;
+    }
+    if (key != sp.key || !sp.id) {
+        if (!sp.id || w > sp.w || h > sp.h) {
+            if (sp.id) b->destroy_canvas(b->ctx, sp.id);
+            sp.w = std::min(1024, (w + 31) / 32 * 32);
+            sp.h = std::min(1024, (h + 15) / 16 * 16);
+            sp.id = b->create_canvas(b->ctx, uint32_t(sp.w), uint32_t(sp.h));
+            if (!sp.id) {
+                sp.failed = true;
+                if (fm::g_log) fm::g_log("radio HUD: VISE gave no canvas (%dx%d); that part uses VISE's font", sp.w, sp.h);
+                return false;
+            }
+        }
+        if (!g_scratch.resize(sp.w, sp.h)) return false;
+        memset(g_scratch.px, 0, size_t(sp.w) * sp.h * 4);
+        paint(g_scratch);
+        GdiFlush();
+        // Premultiplied BGRA -> straight RGBA, as VISE's overlay blends.
+        g_rgba.resize(size_t(sp.w) * sp.h * 4);
+        for (size_t i = 0, n = size_t(sp.w) * sp.h; i < n; ++i) {
+            const uint32_t p = g_scratch.px[i];
+            const uint32_t al = p >> 24;
+            uint8_t* o = &g_rgba[i * 4];
+            if (!al) { o[0] = o[1] = o[2] = o[3] = 0; continue; }
+            o[0] = uint8_t(std::min<uint32_t>(255, ((p >> 16) & 255) * 255 / al));
+            o[1] = uint8_t(std::min<uint32_t>(255, ((p >> 8) & 255) * 255 / al));
+            o[2] = uint8_t(std::min<uint32_t>(255, (p & 255) * 255 / al));
+            o[3] = uint8_t(al);
+        }
+        if (!b->update_canvas(b->ctx, sp.id, g_rgba.data(), g_rgba.size(), uint32_t(sp.w) * 4)) return false;
+        sp.key = key;
+    }
+    return b->draw_canvas(b->ctx, sp.id, std::round(x), std::round(y), float(sp.w), float(sp.h), 1, 1, 1, a) != 0;
+}
+
+// The HUD's GDI fonts for VISE's overlay, sized to what it draws.
+struct GdiFonts {
+    int times_px = 0, ctl_px = 0;
+    bool game = true;
+    HFONT times = nullptr, ctl = nullptr, label = nullptr, head = nullptr, np = nullptr;
+    void make(int t, int c, bool g)
+    {
+        for (HFONT f : {times, ctl, label, head, np})
+            if (f) DeleteObject(f);
+        times_px = t;
+        ctl_px = c;
+        game = g;
+        times = fm::hud_font(false, t);
+        ctl = fm::hud_font(false, c);
+        label = fm::hud_font(true, int(std::lround(c * 1.15f)));
+        head = fm::hud_font(true, int(std::lround(c * 1.28f)));
+        np = fm::hud_font(true, std::max(14, int(std::lround(c * 1.38f))));
+        // Every picture shows the new letters: paint them again.
+        Sprite* all[] = {&g_track, &g_controls, &g_time_l, &g_time_r, &g_source, &g_volume,
+                         &g_glyphs[0], &g_glyphs[1], &g_glyphs[2], &g_glyphs[3]};
+        for (Sprite* sp : all) sp->key.clear();
+    }
+};
+GdiFonts g_gdi;
 
 // ---- the size VISE's overlay draws at ----------------------------------------------------------
 // VISE's overlay draws on the game's swap chain, in its pixels. That isn't always the window's size:
@@ -776,33 +905,6 @@ void install_size_watch()
     DestroyWindow(w);
 }
 
-// A clean condensed font from Windows (falls back to the overlay's default font).
-uint32_t load_ui_font(const fm::UiBridge* b, int px,const char* theme=nullptr)
-{
-    if (b->size < offsetof(fm::UiBridge, draw_text_ex) + sizeof(void*) || !b->load_font || !b->draw_text_ex) return 0;
-    std::string prefix;
-    bool game_font;
-    {
-        std::lock_guard<std::mutex> lk(fm::g_assets_mu);
-        prefix = fm::g_asset_prefix;
-        game_font = fm::g_game_font;
-    }
-    // Our copy in VISE's folder first, then the path as given (a VISE that reads the plugin's folder).
-    auto load = [&](const std::string& f) -> uint32_t {
-        if (!prefix.empty())
-            if (const auto id = b->load_font(b->ctx, (prefix + f).c_str(), float(px))) return id;
-        return b->load_font(b->ctx, f.c_str(), float(px));
-    };
-    if(theme && game_font)if(const auto id=load(theme))return id;
-    const auto fallback=theme && std::string_view(theme).ends_with("heading.ttf")
-        ? "fonts/BarlowCondensed-Bold.ttf" : "fonts/Barlow-SemiBold.ttf";
-    if(const auto id=load(fallback))return id;
-    for (const char* f : {"C:\\Windows\\Fonts\\bahnschrift.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf"}) {
-        if (GetFileAttributesA(f) == INVALID_FILE_ATTRIBUTES) continue;
-        if (const uint32_t id = b->load_font(b->ctx, f, (float)px)) return id;
-    }
-    return 0;
-}
 
 bool bridge_draw(const fm::UiBridge* b)
 {
@@ -814,7 +916,7 @@ bool bridge_draw(const fm::UiBridge* b)
     if(!b->draw_rect || (!b->draw_text &&
        (b->size<offsetof(fm::UiBridge,draw_text_ex)+sizeof(void*) || !b->draw_text_ex)))return false;
     if(fm::g_reload_fonts.exchange(false)){
-        g_font_times_px=g_font_ctl_px=g_font_np_px=0;
+        g_gdi.times_px=0;   // remake the fonts, paint every picture again
         g_bridge_game=nullptr;
         g_sc_ms=0;
     }
@@ -869,48 +971,72 @@ bool bridge_draw(const fm::UiBridge* b)
     };
     const bool can_measure = b->size >= offsetof(fm::UiBridge, measure_text) + sizeof(void*) && b->measure_text;
     const bool has_ex = b->size >= offsetof(fm::UiBridge, draw_text_ex) + sizeof(void*) && b->draw_text_ex;
-    // Fonts sized to the window (loaded once per size; usable from the next frame).
+    const bool canvases = b->size >= offsetof(fm::UiBridge, destroy_canvas) + sizeof(void*) && b->create_canvas &&
+                          b->update_canvas && b->draw_canvas && b->destroy_canvas;
+    {
+        static bool said = false;
+        if (!said && fm::g_log) {
+            said = true;
+            fm::g_log("radio HUD: VISE overlay %s", canvases ? "shows pictures of the panels drawn by the mod (game fonts)"
+                                                            : "has no canvases: text uses its default font");
+        }
+    }
+    // Text is drawn by us (GDI, the game's fonts) into canvases: fonts loaded through VISE's overlay
+    // break all its text once it loads any picture (ImGui 1.91.6 frees the font's texture slot on
+    // every font reload, and the next picture takes it). Without canvases: VISE's default font.
     const int times_px = std::max(12, (int)std::lround(sh * s.text_size));
     const int ctl_px = fm::hud::card_px(sw,sh);
-    if (times_px != g_font_times_px) { g_font_times_px = times_px; g_font_times = load_ui_font(b, times_px, "radio-menu-theme/body.ttf"); }
-    if (ctl_px != g_font_ctl_px) {
-        g_font_ctl_px = ctl_px;
-        g_font_ctl = load_ui_font(b,ctl_px,"radio-menu-theme/body.ttf");
-        g_font_labels = load_ui_font(b,int(std::lround(ctl_px*1.15f)),"radio-menu-theme/heading.ttf");
-        g_font_head = load_ui_font(b,int(std::lround(ctl_px*1.28f)),"radio-menu-theme/heading.ttf");
-    }
-    const int np_px = std::max(14, (int)std::lround(ctl_px * 1.38f));
-    if (np_px != g_font_np_px) { g_font_np_px = np_px; g_font_np = load_ui_font(b,np_px,"radio-menu-theme/heading.ttf"); }
-    uint32_t font = g_font_times;
+    const bool game_font = fm::hud_game_font();
+    if (canvases && (times_px != g_gdi.times_px || ctl_px != g_gdi.ctl_px || game_font != g_gdi.game))
+        g_gdi.make(times_px, ctl_px, game_font);
+    HFONT gfont = g_gdi.times;
     auto text_size = [&](const std::string& t, float& w, float& h) {
+        if (canvases && gfont) {
+            const SIZE sz = fm::text_extent(gfont, t);
+            w = float(sz.cx);
+            h = float(sz.cy);
+            return;
+        }
         w = 8.f * (float)t.size();
         h = 16.f;
-        if (can_measure) b->measure_text(b->ctx, t.c_str(), font, &w, &h);
+        if (can_measure) b->measure_text(b->ctx, t.c_str(), 0, &w, &h);
     };
-    auto put_text = [&](float x, float y, const std::string& t, float r, float g, float bl, float a) {
-        if (has_ex && (font || !b->draw_text)) b->draw_text_ex(b->ctx, x, y, t.c_str(), r, g, bl, a, font);
-        else if (b->draw_text) b->draw_text(b->ctx, x, y, t.c_str(), r, g, bl, a);
-    };
-    auto shadow_text = [&](float x, float y, const std::string& t, float a) {
-        put_text(x + 2, y + 2, t, 0, 0, 0, 0.6f * a);
-        put_text(x, y, t, 1, 1, 1, a);
+    // One line of text (white with a soft shadow, or a flat grey `shade`) with its top left at x, y.
+    auto put_text = [&](Sprite& sp, float x, float y, const std::string& t, float shade, bool shadow, float a) {
+        if (canvases && gfont) {
+            const SIZE sz = fm::text_extent(gfont, t);
+            const int pad = shadow ? std::max(1, int(sz.cy) / 14) + 1 : 1;
+            char k[64];
+            snprintf(k, sizeof k, "|%p|%.3f|%d", (void*)gfont, shade, int(shadow));
+            const HFONT f = gfont;
+            if (sprite_draw(b, sp, t + k, int(sz.cx) + pad, int(sz.cy) + pad, [&](fm::Canvas& c) {
+                    fm::text(c, f, t, 0, int(sz.cy) / 2, 0, 1.f, shade, shadow);
+                }, x, y, a))
+                return;
+        }
+        if (shadow && b->draw_text) b->draw_text(b->ctx, x + 2, y + 2, t.c_str(), 0, 0, 0, 0.6f * a);
+        if (has_ex) b->draw_text_ex(b->ctx, x, y, t.c_str(), shade, shade, shade, a, 0);
+        else if (b->draw_text) b->draw_text(b->ctx, x, y, t.c_str(), shade, shade, shade, a);
     };
 
+    // A button picture or keycap (the seek prompts beside the song bar).
+    int glyph_n = 0;
     auto glyph=[&](const fm::hud::Glyph& g,float left,float top,float fade){
-        if(g.image && b->size>=offsetof(fm::UiBridge,draw_image)+sizeof(void*) && b->draw_image){
-            const auto path=std::string("radio-menu-theme/prompts/")+g.image+".png";
-            std::string prefix;
-            {
-                std::lock_guard<std::mutex> lk(fm::g_assets_mu);
-                prefix=fm::g_asset_prefix;
-            }
-            if(!prefix.empty() && b->draw_image(b->ctx,(prefix+path).c_str(),left+g.x+(g.w-g.h)*.5f,top+g.y,g.h,g.h,1,1,1,fade))return;
-            if(b->draw_image(b->ctx,path.c_str(),left+g.x+(g.w-g.h)*.5f,top+g.y,g.h,g.h,1,1,1,fade))return;
+        if (canvases && g_gdi.ctl && glyph_n < kGlyphSprites) {
+            Sprite& sp = g_glyphs[glyph_n++];
+            const std::string key = g.key + (g.image ? g.image : "") + "|" + std::to_string(int(g.w)) + "x" +
+                                    std::to_string(int(g.h)) + "|" + std::to_string(int(g.tw));
+            fm::hud::Glyph at = g;
+            at.x = 0;
+            at.y = 0;
+            if (sprite_draw(b, sp, key, int(std::ceil(g.w)) + 1, int(std::ceil(g.h)) + 1,
+                            [&](fm::Canvas& c) { fm::draw_glyph(c, g_gdi.ctl, at); }, left + g.x, top + g.y, fade))
+                return;
         }
         fm::hud::keycap(g,[&](float x,float y,float w,float h,float shade,float radius){
             b->draw_rect(b->ctx,left+x,top+y,w,h,shade,shade,shade,fade,radius);
         },[&](float x,float y,const std::string& label){
-            put_text(left+x,top+y,label,.08f,.08f,.12f,fade);
+            if(has_ex)b->draw_text_ex(b->ctx,left+x,top+y,label.c_str(),.08f,.08f,.12f,fade,0);
         });
     };
     if (song) {
@@ -921,45 +1047,58 @@ bool bridge_draw(const fm::UiBridge* b)
         text_size(l, lw, lh);
         text_size(r, rw, rh);
         const float gap = std::max(8.f, lh * 0.5f), cy = by + bh / 2;
-        shadow_text(bx - gap - lw, cy - lh / 2, l, reveal);
-        shadow_text(bx + bw + gap, cy - rh / 2, r, reveal);
+        put_text(g_time_l, bx - gap - lw, cy - lh / 2, l, 1, true, reveal);
+        put_text(g_time_r, bx + bw + gap, cy - rh / 2, r, 1, true, reveal);
         if(s.seek_prompts){
-            font=g_font_ctl;
+            gfont=g_gdi.ctl;
             fm::hud::triggers(s.xbox_names,bx-2*gap-lw,bx+bw+2*gap+rw,cy,
                 [&](const std::string& t){
                     float w,h;
                     text_size(t,w,h);
                     return fm::hud::Size{w,h};
                 },[&](const fm::hud::Glyph& g){glyph(g,0,0,reveal);});
-            font=g_font_times;
+            gfont=g_gdi.times;
         }
     }
     if(ctl || np_k>0){
-        const uint32_t faces[]={g_font_labels?g_font_labels:g_font_ctl,g_font_np?g_font_np:g_font_ctl,
-                                g_font_head?g_font_head:g_font_ctl,g_font_ctl};
+        HFONT faces[]={g_gdi.label,g_gdi.np,g_gdi.head,g_gdi.ctl};
         auto cards=fm::hud::layout(s,sw,sh,ctl,np_k>0,
             [&](fm::hud::Face face,const std::string& t){
-                font=faces[face];
+                gfont=faces[face];
                 float w,h;
                 text_size(t,w,h);
                 return fm::hud::Size{w,h};
             });
-        auto panel=[&](const fm::hud::Card& card,float fade){
+        gfont=g_gdi.times;
+        auto panel=[&](Sprite& sp,const fm::hud::Card& card,float fade){
+            // The whole card as one picture of ours, as the window overlay draws it.
+            if(canvases && g_gdi.ctl){
+                std::string key=std::to_string(int(card.w))+"x"+std::to_string(int(card.h));
+                for(const auto& t:card.labels)
+                    key+="|"+t.text+"@"+std::to_string(int(t.x))+","+std::to_string(int(t.y))+","+std::to_string(t.face);
+                for(const auto& g:card.glyphs)key+="|"+g.key+(g.image?g.image:"");
+                if(card.art_s>0)key+="|art:"+s.np_art;
+                if(sprite_draw(b,sp,key,int(std::ceil(card.w)),int(std::ceil(card.h)),[&](fm::Canvas& c){
+                        for(const auto& v:card.boxes)fm::fill_rect(c,v.x,v.y,v.w,v.h,v.r,v.g,v.b,v.a);
+                        for(const auto& t:card.labels)
+                            fm::text(c,faces[t.face],t.text,int(t.x+.5f),int(t.y+t.height*.5f+.5f),0,1.f,t.shade,false);
+                        for(const auto& g:card.glyphs)fm::draw_glyph(c,g_gdi.ctl,g);
+                        if(card.art_s>0)
+                            fm::draw_art(c,s.np_art_file,int(card.art_x+.5f),int(card.art_y+.5f),int(card.art_s+.5f),1.f);
+                    },card.x,card.y,fade))
+                    return;
+            }
             for(const auto& box:card.boxes)
                 b->draw_rect(b->ctx,card.x+box.x,card.y+box.y,box.w,box.h,box.r,box.g,box.b,box.a*fade,box.radius);
-            for(const auto& t:card.labels){
-                font=faces[t.face];
-                put_text(card.x+t.x,card.y+t.y,t.text,t.shade,t.shade,t.shade,fade);
-            }
-            font=g_font_ctl;
+            for(const auto& t:card.labels)
+                if(has_ex)b->draw_text_ex(b->ctx,card.x+t.x,card.y+t.y,t.text.c_str(),t.shade,t.shade,t.shade,fade,0);
             for(const auto& g:card.glyphs)glyph(g,card.x,card.y,fade);
             if(card.art_s>0 && !s.np_art.empty() && fm::art_drawable(s.np_art) &&
                b->size>=offsetof(fm::UiBridge,draw_image)+sizeof(void*) && b->draw_image)
                 b->draw_image(b->ctx,s.np_art.c_str(),card.x+card.art_x,card.y+card.art_y,card.art_s,card.art_s,1,1,1,fade);
         };
-        if(ctl)panel(cards.controls,reveal);
-        if(np_k>0)panel(cards.track,np_k);
-        font=g_font_times;
+        if(ctl)panel(g_controls,cards.controls,reveal);
+        if(np_k>0)panel(g_track,cards.track,np_k);
     }
     if (src_k > 0) {
         const std::string& t = s.source;
@@ -967,7 +1106,7 @@ bool bridge_draw(const fm::UiBridge* b)
         text_size(t, w, h);
         const float px = bx + bw / 2 - w / 2 - h * 0.6f, py = by - h * 2.6f;
         b->draw_rect(b->ctx, px, py, w + h * 1.2f, h * 1.5f, 0, 0, 0, 0.55f * src_k, h * 0.4f);
-        shadow_text(px + h * 0.6f, py + h * 0.25f, t, src_k);
+        put_text(g_source, px + h * 0.6f, py + h * 0.25f, t, 1, true, src_k);
     }
     if (vol_k > 0) {
         float tw, th;
@@ -978,7 +1117,7 @@ bool bridge_draw(const fm::UiBridge* b)
         const std::string v = std::to_string(s.vol);
         float w, h;
         text_size(v, w, h);
-        shadow_text(vx + vw / 2 - w / 2, vtop + vh + th * 0.3f, v, vol_k);
+        put_text(g_volume, vx + vw / 2 - w / 2, vtop + vh + th * 0.3f, v, 1, true, vol_k);
     }
     return true;
 }
