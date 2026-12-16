@@ -276,16 +276,16 @@ constexpr uint8_t kLabelExists[] = {
     0xF9, 0x0F, 0x95, 0xC3, 0xE8, 0xFE, 0x87, 0x0C, 0x03, 0x89, 0xD8, 0x48, 0x83, 0xC4, 0x30, 0x5B, 0x5F, 0x5E, 0xC3};
 constexpr uintptr_t kTextLockRva = 0xAB444B8, kLockRva = 0x4B40, kUnlockRva = 0x4D9DAB0, kGetTextRva = 0x375D280;
 
-std::string copy_text(const char* p)
+// Copies NUL-terminated text into b (at most bn - 1 bytes); 0 if it can't be read.
+size_t copy_text(const char* p, char* b, size_t bn)
 {
-    char b[512];
     size_t n = 0;
     __try {
-        for (; n + 1 < sizeof b && p[n]; ++n) b[n] = p[n];
+        for (; n + 1 < bn && p[n]; ++n) b[n] = p[n];
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return {};
+        return 0;
     }
-    return std::string(b, n);
+    return n;
 }
 
 std::string text_hook_game_text(uint32_t hash)
@@ -306,9 +306,10 @@ std::string text_hook_game_text(uint32_t hash)
     reinterpret_cast<LockFn>(base + kLockRva)(lock);
     uint64_t ctx = 0xFFFFFFFF00000000ull;
     const char* t = reinterpret_cast<GetTextFn>(base + kGetTextRva)(&ctx, hash, 1);
-    std::string out = t ? copy_text(t) : std::string();   // copied while the lock holds the text in place
+    char b[512];
+    const size_t got = t ? copy_text(t, b, sizeof b) : 0;   // copied while the lock holds the text in place
     reinterpret_cast<LockFn>(base + kUnlockRva)(lock);
-    return out;
+    return std::string(b, got);
 }
 
 bool text_hook_install(LogFn L, uint32_t template_label)
