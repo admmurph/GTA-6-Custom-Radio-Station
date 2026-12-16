@@ -53,6 +53,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <bitset>
 #include <cmath>
 #include <cstdarg>
@@ -1154,6 +1155,40 @@ void scan_music(const std::wstring& dir, std::vector<std::wstring>& out, int dep
 // Remembered between game sessions in state.ini
 std::wstring g_state_path;
 std::wstring g_data_dir;               // plugins\gta6-custom-radio
+
+// The folder VISE's overlay draws images from: <VISE folder>\<scripts_dir from vise.ini, "scripts">.
+// VISE's folder is the one holding vise.ini, found above the radio folder. "" if there is none.
+std::wstring vise_image_dir(const std::wstring& radio_dir)
+{
+    std::error_code ec;
+    std::filesystem::path p(radio_dir);
+    for (int up = 0; up < 4 && p.has_parent_path() && p != p.parent_path(); ++up) {
+        p = p.parent_path();
+        const auto ini = p / L"vise.ini";
+        if (!std::filesystem::is_regular_file(ini, ec)) continue;
+        std::string scripts = "scripts";
+        if (FILE* f = _wfopen(ini.c_str(), L"rb")) {
+            char line[512];
+            while (fgets(line, sizeof line, f)) {
+                std::string l = line;
+                const auto eq = l.find('=');
+                if (eq == std::string::npos) continue;
+                auto key = l.substr(0, eq), value = l.substr(eq + 1);
+                auto trim = [](std::string& t) {
+                    const auto a = t.find_first_not_of(" \t\r\n"), b = t.find_last_not_of(" \t\r\n");
+                    t = a == std::string::npos ? std::string() : t.substr(a, b - a + 1);
+                };
+                trim(key);
+                trim(value);
+                if (key == "scripts_dir" && !value.empty()) scripts = value;
+            }
+            fclose(f);
+        }
+        const auto dir = p / widen(scripts);
+        return std::filesystem::is_directory(dir, ec) ? dir.wstring() : std::wstring();
+    }
+    return {};
+}
 
 // A short message on screen (in the "Source: ..." spot), e.g. about a YouTube link being added.
 std::string g_note;
@@ -3342,12 +3377,7 @@ void VISE_CALL on_tick(void*, double dt)
         o.np_art.clear();
         o.np_art_file.clear();
         if (g_cfg.now_playing_art && g_np_ours) {
-            o.np_art = fm::art_current();
-            if (!o.np_art.empty()) {
-                std::wstring f = widen(o.np_art);
-                std::replace(f.begin(), f.end(), L'/', L'\\');
-                o.np_art_file = g_data_dir + L"\\" + f;
-            }
+            fm::art_current(o.np_art, o.np_art_file);
         }
         o.np_title = g_np_title;
         o.np_artist = g_np_artist;
@@ -3640,7 +3670,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     std::vector<std::string> yt_urls;
     std::vector<int> yt_station;
     g_data_dir = dir;
-    fm::art_start(&logf, dir);   // the Now Playing card's song pictures
+    fm::art_start(&logf, dir, vise_image_dir(dir));   // the Now Playing card's song pictures
     g_yt_txt_time = file_time(dir + L"\\youtube.txt");
     g_subsonic_txt_time = file_time(dir + L"\\subsonic.txt");
     const auto startup_source_limit = library_slot_limit();

@@ -11,13 +11,14 @@
 
 namespace fm {
 
-void art_start(LogFn log, const std::wstring& radio_dir);
+// vise_images: the folder VISE draws images from (<VISE>\scripts), "" if unknown.
+void art_start(LogFn log, const std::wstring& radio_dir, const std::wstring& vise_images);
 void art_stop();
 
 // Game thread: the song that plays now (id and file as NowPlaying gives them).
 void art_want(const std::string& id, const std::wstring& file);
-// Its picture once ready, as a path under the radio folder with forward slashes
-// ("cache/art/....png"); "" while it is on its way or when the song has none.
-std::string art_current();
+// Its picture once ready: the path VISE's overlay draws it by ("" if VISE's folder is unknown) and
+// its full path in cache\art. False while it is on its way or when the song has none.
+bool art_current(std::string& vise_path, std::wstring& file);
 
 } // namespace fm

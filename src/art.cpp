@@ -35,7 +35,12 @@ bool g_quit = false;
 std::string g_want_id;
 std::wstring g_want_file;
 unsigned g_want_n = 0, g_done_n = 0;
-std::string g_ready;         // path for g_done_n ("" = none)
+std::string g_ready;         // VISE image path for g_done_n ("" = none)
+std::wstring g_ready_file;   // its full path in cache\art
+// VISE draws images only from its own folder (<VISE>\scripts): pictures are copied to
+// <that>\gta6-custom-radio-art for it. Empty = no such folder (only the window overlay draws them).
+std::wstring g_image_dir;
+constexpr char kImageSub[] = "gta6-custom-radio-art";
 
 constexpr UINT kSize = 256;
 
@@ -250,11 +255,20 @@ void worker()
                 n = g_want_n;
             }
             std::string rel;
-            const bool have = wic && !make(wic.Get(), id, file, rel).empty();
+            const std::wstring out = wic ? make(wic.Get(), id, file, rel) : std::wstring();
+            std::string vise;
+            if (!out.empty() && !g_image_dir.empty()) {
+                const size_t slash = rel.rfind('/');
+                const std::string name = rel.substr(slash + 1);
+                const std::wstring copy = g_image_dir + L"\\" + widen(name);
+                if (GetFileAttributesW(copy.c_str()) != INVALID_FILE_ATTRIBUTES || CopyFileW(out.c_str(), copy.c_str(), TRUE))
+                    vise = std::string(kImageSub) + "/" + name;
+            }
             std::lock_guard<std::mutex> lk(g_mu);
             if (n != g_want_n) continue;   // the song changed meanwhile: do the new one
             g_done_n = n;
-            g_ready = have ? rel : std::string();
+            g_ready = vise;
+            g_ready_file = out;
         }
     }
     CoUninitialize();
@@ -262,10 +276,20 @@ void worker()
 
 } // namespace
 
-void art_start(LogFn log, const std::wstring& radio_dir)
+void art_start(LogFn log, const std::wstring& radio_dir, const std::wstring& vise_images)
 {
     if (g_thread.joinable()) return;
     g_log = log;
+    g_image_dir.clear();
+    if (!vise_images.empty()) {
+        // A fresh folder each session (VISE keeps what it drew until the game closes anyway).
+        const std::filesystem::path d = std::filesystem::path(vise_images) / kImageSub;
+        std::error_code ec;
+        std::filesystem::remove_all(d, ec);
+        std::filesystem::create_directories(d, ec);
+        if (std::filesystem::is_directory(d, ec)) g_image_dir = d.wstring();
+        if (log) log("art: song pictures for VISE's overlay go to %ls", g_image_dir.c_str());
+    }
     CreateDirectoryW((radio_dir + L"\\cache").c_str(), nullptr);
     g_dir = radio_dir + L"\\cache\\art";
     CreateDirectoryW(g_dir.c_str(), nullptr);
@@ -293,14 +317,18 @@ void art_want(const std::string& id, const std::wstring& file)
         g_want_file = file;
         ++g_want_n;
         g_ready.clear();
+        g_ready_file.clear();
     }
     g_cv.notify_all();
 }
 
-std::string art_current()
+bool art_current(std::string& vise_path, std::wstring& file)
 {
     std::lock_guard<std::mutex> lk(g_mu);
-    return g_done_n == g_want_n ? g_ready : std::string();
+    const bool done = g_done_n == g_want_n;
+    vise_path = done ? g_ready : std::string();
+    file = done ? g_ready_file : std::wstring();
+    return !file.empty();
 }
 
 } // namespace fm

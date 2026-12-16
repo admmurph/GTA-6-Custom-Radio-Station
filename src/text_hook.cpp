@@ -61,10 +61,14 @@ uint32_t g_song_n = 0;
 
 // Each of our stations' own song lines (the song it plays, or will resume when the radio moves to it),
 // so the wheel names the right song the moment the radio lands on the station. Same scheme as g_song;
-// per station 0x1000 bytes: title object +0, artist object +0x10, buffers +0x200/+0x600 (title) and
-// +0xA00/+0xE00 (artist).
+// per station 0x2000 bytes: title object +0, artist object +0x10, buffers (0x400 bytes each, as
+// write_text clears them) +0x400/+0x800 (title) and +0xC00/+0x1000 (artist).
+// (Was 0x1000 bytes with the last buffer at +0xE00: clearing it zeroed the next station's objects,
+// and the game crashed calling through a null vtable when it read that station's song line.)
 constexpr int kStationSongs = 12;
-constexpr size_t kStationSongStride = 0x1000;
+constexpr size_t kStationSongStride = 0x2000;
+constexpr size_t kStationSongBuf(int k, int which) { return 0x400 + size_t(k) * 0x800 + size_t(which) * 0x400; }
+static_assert(kStationSongBuf(1, 1) + 0x400 <= kStationSongStride);
 constexpr uint32_t kStationTextIdBase = 8800000;
 uint8_t* g_smem = nullptr;
 std::atomic<uint32_t> g_sstation[kStationSongs] = {};
@@ -434,7 +438,7 @@ bool text_hook_set_station_song(uint32_t station, const std::string& title, cons
         memset(e, 0, kStationSongStride);
         for (int k = 0; k < 2; ++k) {
             memcpy(e + k * 0x10, g_mem + g_song[k].obj, 0x10);   // vtable + text pointer (the model)
-            const uint64_t bp = (uint64_t)(uintptr_t)(e + 0x200 + k * 0x800);
+            const uint64_t bp = (uint64_t)(uintptr_t)(e + kStationSongBuf(k, 0));
             memcpy(e + k * 0x10 + 8, &bp, 8);
             g_sactive[i][k] = 0;
             g_slabel[i][k].store(0);
@@ -448,7 +452,7 @@ bool text_hook_set_station_song(uint32_t station, const std::string& title, cons
     for (int k = 0; k < 2; ++k) {
         if (text[k]->empty()) { g_slabel[i][k].store(0, std::memory_order_release); continue; }
         const int next = g_sactive[i][k] ^ 1;
-        uint8_t* buf = e + 0x200 + k * 0x800 + next * 0x400;
+        uint8_t* buf = e + kStationSongBuf(k, next);
         if (!write_text(buf, *text[k])) { g_slabel[i][k].store(0, std::memory_order_release); continue; }
         InterlockedExchange64(reinterpret_cast<volatile LONG64*>(e + k * 0x10 + 8), (LONG64)(uintptr_t)buf);
         g_sactive[i][k] = next;
