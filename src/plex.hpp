@@ -35,5 +35,8 @@ bool plex_downloading(const std::string& id);                  // being download
 bool plex_failed(const std::string& id);                       // its download failed
 void plex_prefetch(const std::vector<std::string>& ids);       // queue songs for download
 void plex_fetch_now(const std::string& id);                    // download this one first
+// A playlist's picture (key as on_list gave it) downloaded into `file`; false when the playlist has
+// none or the download failed. Blocks; not on the game thread.
+bool plex_cover(const std::string& key, const std::wstring& file);
 
 } // namespace fm

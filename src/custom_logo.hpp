@@ -18,6 +18,20 @@ namespace fm {
 bool custom_logo_start(LogFn log, const std::wstring& image_path);
 void custom_logo_stop();
 
+// Spare logo textures: 256x256 textures in the game's interface pack (ttdb_ui.ttpf) in the logo's
+// format. A wheel station shows a picture by naming a spare the game has not loaded yet as its logo
+// (wheel_set_station_logo); when the game loads it, the plugin hands it the claimed picture.
+struct LogoSpare { uint64_t id; uint64_t offset; };   // texture id, place in the pack
+std::vector<LogoSpare> custom_logo_spares(std::string& error);   // reads the pack's index once
+// The picture (custom_logo_encode) the game gets when it reads the spare at `offset`. One picture per
+// spare for the session: false when the spare is taken.
+// Not thread-safe: claim from one thread only.
+bool custom_logo_claim(uint64_t offset, const std::vector<uint8_t>& picture);
+// Puts the read hook in (once) when no Custom logo picture did; "" = in, else why not (yet). Retry
+// until DirectStorage is up. Not on the game thread.
+std::string custom_logo_hooks(LogFn log);
+int custom_logo_reads(uint64_t offset);   // times the game has read a claimed spare (-1 = not claimed)
+
 // The picture (any format Windows decodes: PNG, JPG, BMP, GIF, TIFF, ...) scaled to 256x256 and
 // encoded as the game stores the texture: BC7, tiled. 65536 bytes; empty on failure (`error` says why).
 std::vector<uint8_t> custom_logo_encode(const std::wstring& image_path, std::string& error);

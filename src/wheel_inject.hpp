@@ -3,6 +3,7 @@
 #include "radio_engine.hpp"
 
 #include <cstdint>
+#include <vector>
 
 namespace fm {
 
@@ -42,5 +43,11 @@ bool wheel_custom_is_current();
 uintptr_t wheel_clone();
 // Custom's RadioStationSettings copy (what the game resolves the Custom hash to), or null.
 void* wheel_custom_settings();
+// The logo (texture id in the game's interface pack) the station's wheel record names. The wheel
+// reads it when it opens. Game thread.
+bool wheel_set_station_logo(uint32_t hash, uint64_t texture);
+uint64_t wheel_station_logo(uint32_t hash);   // 0 = no record
+// Every logo the wheel's records name (game stations and ours).
+std::vector<uint64_t> wheel_ui_logos();
 
 } // namespace fm

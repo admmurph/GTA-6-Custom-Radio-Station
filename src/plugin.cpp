@@ -19,6 +19,7 @@
 //   radio.log     this plugin's log (also mirrored into vise.log)
 
 #include "custom_logo.hpp"
+#include "covers.hpp"
 #include "radio_engine.hpp"
 #include "wheel_probe.hpp"
 #include "wheel_inject.hpp"
@@ -203,6 +204,7 @@ struct Config {
     bool playlist_stations = false;                   // wheel mode: each playlist its own wheel station, no Custom
     int playlist_slots = 8;                           // playlist_stations: how many stations (1..8)
     bool playlist_custom = true;                      // playlist_stations: Custom stays on the wheel for the other sources
+    bool playlist_covers = true;                      // wheel stations show their playlist's cover
     float spotify_boost = 0.0f;                       // dB on top of Spotify's automatic level
     float apple_music_boost = 0.0f;                   // dB on top of Apple Music's automatic level
     float music_boost = 6.0f;                         // dB on Custom heard through the game (game_sound=1)
@@ -252,6 +254,9 @@ const char kDefaultIni[] =
     ";   starred songs, music folder, streaming apps); its next-source button skips the playlists.\n"
     ";   0 = only the playlist stations.\n"
     "playlist_custom=1\n"
+    "; wheel mode: 1 = a wheel station that plays a Subsonic or Plex playlist shows the playlist's cover\n"
+    ";   as its logo (it changes the next time the wheel opens). 0 = the stations keep the usual logo.\n"
+    "playlist_covers=1\n"
     "; 1 = Custom is played by the game's own sound engine (car, speakers, outside: real direction,\n"
     ";     distance, walls). Needs custom-index.lsix next to this file; dj-index.lsix there also keeps\n"
     ";     the DJ quiet on Custom. 0 = the plugin plays it itself (the settings marked [own player]).\n"
@@ -725,6 +730,7 @@ Config parse_config(const std::string& text)
         else if (k == "PLAYLIST_STATIONS") c.playlist_stations = atoi(v.c_str()) != 0;
         else if (k == "PLAYLIST_SLOTS") c.playlist_slots = std::clamp(atoi(v.c_str()), 1, 8);
         else if (k == "PLAYLIST_CUSTOM") c.playlist_custom = atoi(v.c_str()) != 0;
+        else if (k == "PLAYLIST_COVERS") c.playlist_covers = atoi(v.c_str()) != 0;
         else if (k == "YOUTUBE_AUTO_DOWNLOAD") c.yt_auto_download = atoi(v.c_str()) != 0;
         else if (k == "YOUTUBE_AUTO_UPDATE") c.yt_auto_update = atoi(v.c_str()) != 0;
         else if (k == "YOUTUBE_CACHE_MB") c.yt_cache_mb = atoi(v.c_str());
@@ -2307,6 +2313,8 @@ void check_youtube_txt()
 }
 
 // ---- Plex playlists found on the server ("*" in plex.txt) -----------------------------------------
+std::map<int, std::string> g_cover_keys;   // engine source -> its cover (covers_texture key)
+
 struct PlexAdded {
     int slot;
     std::string name,key;
@@ -2326,7 +2334,7 @@ void take_added_plex()
     for (auto& a : done) {
         if(a.slot>=0){
             g_engine.set_tracks(a.slot,std::move(a.tracks));
-            if(!a.key.empty())source_arrived(a.slot,plex_id(a.key));
+            if(!a.key.empty()){ source_arrived(a.slot,plex_id(a.key)); g_cover_keys[a.slot]="plex:"+a.key; }
             continue;
         }
         fm::Station s;
@@ -2342,6 +2350,7 @@ void take_added_plex()
         const size_t n = a.tracks.size();
         g_engine.set_tracks(i, std::move(a.tracks));
         source_arrived(i,plex_id(a.key));
+        if(!a.key.empty())g_cover_keys[i]="plex:"+a.key;
         logf("plex: '%s' is now a source on Custom (%zu songs)", a.name.c_str(), n);
     }
 }
@@ -2361,7 +2370,7 @@ void take_added_subsonic()
     for (auto& a : done) {
         if(a.slot>=0){
             g_engine.set_tracks(a.slot,std::move(a.tracks));
-            if(!a.key.empty())source_arrived(a.slot,subsonic_id(a.key));
+            if(!a.key.empty()){ source_arrived(a.slot,subsonic_id(a.key)); g_cover_keys[a.slot]="subsonic:"+a.key; }
             continue;
         }
         fm::Station s;
@@ -2377,6 +2386,7 @@ void take_added_subsonic()
         const size_t n = a.tracks.size();
         g_engine.set_tracks(i, std::move(a.tracks));
         source_arrived(i,subsonic_id(a.key));
+        if(!a.key.empty())g_cover_keys[i]="subsonic:"+a.key;
         logf("subsonic: '%s' is now a source on Custom (%zu songs)", a.name.c_str(), n);
     }
 }
@@ -2386,6 +2396,41 @@ void announce()
     const int i = g_engine.station_index();
     logf("custom-radio: station %d/%d: %s (volume %d)", g_engine.visible_pos(i) + 1, g_engine.visible_count(),
          narrow(g_engine.station_name(i)).c_str(), g_engine.volume());
+}
+
+// playlist_covers: every wheel station that plays a Subsonic or Plex playlist names that playlist's
+// cover (a spare logo texture; see covers.hpp) as its logo; others keep the logo they were given.
+// The wheel reads logos when it opens, so a change shows at the next opening.
+double g_cover_check = 0.0;
+std::map<uint32_t, uint64_t> g_station_logo;   // each extra station's own logo, before any cover
+
+static void update_covers(double dt) {
+    if (!g_cfg.wheel_mode || g_extras.empty()) return;
+    fm::covers_wheel(GetTickCount64() - fm::text_hook_wheel_open_ms() < 300);
+    if ((g_cover_check -= dt) > 0.0) return;
+    g_cover_check = 0.5;
+    if (!fm::wheel_all_on_wheel()) return;
+    if (g_cfg.playlist_covers) {
+        static bool started = false;
+        if (!started) {
+            started = true;
+            fm::covers_start(&logf, g_data_dir + L"\\cache\\covers", fm::wheel_ui_logos());
+        }
+    }
+    for (const ExtraStation& x : g_extras) {
+        if (x.slot < 0) continue;
+        const uint64_t now = fm::wheel_station_logo(x.hash);
+        if (!now) continue;
+        const auto own = g_station_logo.try_emplace(x.hash, now).first->second;
+        uint64_t want = own;
+        if (g_cfg.playlist_covers) {
+            const int i = extra_source(x);
+            const auto k = g_cover_keys.find(i);
+            if (i >= 0 && k != g_cover_keys.end())
+                if (const uint64_t t = fm::covers_texture(k->second)) want = t;
+        }
+        if (want != now) fm::wheel_set_station_logo(x.hash, want);
+    }
 }
 
 // playlist_stations: the next / previous source button on a playlist station moves that station to
@@ -2628,6 +2673,7 @@ void VISE_CALL on_tick(void*, double dt)
         g_extras_registered = true;
         for (ExtraStation& x : g_extras) register_extra(x);
     }
+    update_covers(dt);
     if (g_cfg.wheel_mode && g_cfg.playlist_stations && g_text_state == 2 && (g_playlist_scan -= dt) <= 0.0) {
         g_playlist_scan = 1.0;
         add_playlist_stations();
@@ -3672,6 +3718,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     fm::yt_stop();
     fm::plex_stop();
     fm::subsonic_stop();
+    fm::covers_stop();
     fm::custom_logo_stop();
     fm::radio_objects_uninstall();
     fm::world_mix_uninstall();

@@ -400,14 +400,21 @@ std::vector<YtTrack> starred_tracks()
 }
 
 struct Playlist { std::string name, key; };
+std::map<std::string, std::string> g_covers;   // playlist key -> its cover art id (under g_mu)
 
 std::vector<Playlist> playlists()
 {
     std::vector<Playlist> out;
     Answer a;
     if (!call("getPlaylists", {}, a)) return out;
-    for (const Json* p : items(a.resp->get("playlists"), "playlist"))
-        if (!text(*p, "id").empty()) out.push_back({p->s("name"), text(*p, "id")});
+    for (const Json* p : items(a.resp->get("playlists"), "playlist")) {
+        if (text(*p, "id").empty()) continue;
+        out.push_back({p->s("name"), text(*p, "id")});
+        if (const std::string art = text(*p, "coverArt"); !art.empty()) {
+            std::lock_guard<std::mutex> lk(g_mu);
+            g_covers[out.back().key] = art;
+        }
+    }
     return out;
 }
 
@@ -634,6 +641,19 @@ void subsonic_stop()
     g_cv.notify_all();
     if (g_lister.joinable()) g_lister.join();
     if (g_loader.joinable()) g_loader.join();
+}
+
+bool subsonic_cover(const std::string& key, const std::wstring& file)
+{
+    std::string art;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        const auto it = g_covers.find(key);
+        if (it == g_covers.end()) return false;
+        art = it->second;
+    }
+    if (g_cfg.server.empty() || g_quit) return false;
+    return http_get(url_for("getCoverArt", "id=" + url_encode(art) + "&size=256"), nullptr, file) == 200;
 }
 
 bool subsonic_cached(const std::string& id, std::wstring& path)

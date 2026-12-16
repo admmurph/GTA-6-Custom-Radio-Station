@@ -17,6 +17,8 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <fstream>
+#include <mutex>
 #include <thread>
 
 namespace fm {
@@ -249,7 +251,10 @@ using OpenFileFn = HRESULT (*)(void*, const wchar_t*, const GUID*, void**);
 using CreateQueueFn = HRESULT (*)(void*, const DsQueueDesc*, const GUID*, void**);
 using EnqueueFn = void (*)(void*, const DsRequest*);
 
-std::vector<uint8_t> g_picture;                // the encoded picture; set before the hooks go in
+std::vector<uint8_t> g_picture;                // the encoded picture; set before g_have_picture
+std::atomic<bool> g_have_picture{false};       // Custom's own logo is swapped only with a picture
+std::mutex g_install_mutex;                    // the hooks go in once, for Custom's logo or the spares
+bool g_installed = false;
 std::atomic<OpenFileFn> g_open_file{nullptr};
 std::atomic<EnqueueFn> g_enqueue{nullptr};
 void** g_open_file_slot = nullptr;
@@ -267,9 +272,44 @@ bool ends_with_ui_pool(const wchar_t* path)
     return len >= n && _wcsicmp(path + len - n, kName) == 0 && (len == n || path[len - n - 1] == L'\\' || path[len - n - 1] == L'/');
 }
 
+// ---- spare logo textures ------------------------------------------------------------------------
+// A picture handed to the game's read of one spare texture (by its place in ttdb_ui.ttpf).
+struct Claim {
+    std::atomic<uint64_t> offset{0};   // set last: the hook only looks at published claims
+    std::vector<uint8_t> picture;
+    std::atomic<int> reads{0};
+};
+constexpr int kMaxClaims = 256;
+Claim g_claims[kMaxClaims];
+std::atomic<int> g_nclaims{0};
+std::mutex g_pack_mutex;
+std::vector<std::wstring> g_pack_paths;   // ttdb_ui.ttpf paths the game opened
+
+const Claim* claim_for(const DsRequest& r)
+{
+    if (r.destination_size != kTexBytes || (r.options & (kMemorySource | kPageDestination))) return nullptr;
+    const int n = g_nclaims.load(std::memory_order_acquire);
+    for (int i = 0; i < n; ++i)
+        if (g_claims[i].offset.load(std::memory_order_acquire) == r.offset) {
+            bool any_known = false, known = false;
+            for (auto& slot : g_ui_files) {
+                void* f = slot.load();
+                if (!f) break;
+                any_known = true;
+                if (f == r.source) known = true;
+            }
+            return !any_known || known ? &g_claims[i] : nullptr;
+        }
+    return nullptr;
+}
+
 HRESULT hooked_open_file(void* factory, const wchar_t* path, const GUID* iid, void** out)
 {
     const HRESULT hr = g_open_file.load()(factory, path, iid, out);
+    if (SUCCEEDED(hr) && path && ends_with_ui_pool(path)) {
+        std::lock_guard<std::mutex> lock(g_pack_mutex);
+        if (g_pack_paths.size() < 8) g_pack_paths.emplace_back(path);
+    }
     if (SUCCEEDED(hr) && path && out && *out && ends_with_ui_pool(path)) {
         for (auto& slot : g_ui_files) {
             void* expected = nullptr;
@@ -298,7 +338,21 @@ void hooked_enqueue(void* queue, const DsRequest* request)
 {
     const EnqueueFn next = g_enqueue.load();
     if (!g_seen_read.exchange(true)) g_log("logo: the game's DirectStorage reads now pass through the plugin");
-    if (request && request->offset == kLogoOffset) {
+    if (request && g_nclaims.load(std::memory_order_relaxed)) {
+        if (const Claim* c = claim_for(*request)) {
+            DsRequest mine = *request;
+            mine.options = (request->options & ~(kZlib | kBcpack)) | kMemorySource;
+            mine.source = c->picture.data();
+            mine.offset = 0;
+            mine.source_size = uint32_t(kTexBytes);
+            mine.intermediate_size = 0;
+            const int n = const_cast<Claim*>(c)->reads.fetch_add(1) + 1;
+            g_log("logo: the game loads spare %llX (read %d); it gets its picture", (unsigned long long)c->offset.load(), n);
+            next(queue, &mine);
+            return;
+        }
+    }
+    if (request && request->offset == kLogoOffset && g_have_picture.load(std::memory_order_acquire)) {
         if (const int how = logo_request(*request)) {
             DsRequest mine = *request;
             mine.options = (request->options & ~kZlib) | kMemorySource;
@@ -418,6 +472,15 @@ void sleep_for(double seconds)
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
 }
 
+std::string install_once()
+{
+    std::lock_guard<std::mutex> lock(g_install_mutex);
+    if (g_installed) return {};
+    std::string error = install_hooks();
+    g_installed = error.empty();
+    return error;
+}
+
 void worker(std::wstring path)
 {
     std::string error;
@@ -426,9 +489,10 @@ void worker(std::wstring path)
         g_log("logo: %s; Custom shows the Thrillbilly logo instead", error.c_str());
         return;
     }
+    g_have_picture.store(true, std::memory_order_release);
     // DirectStorage is set up early; give it a minute in case the plugin starts first.
     for (int tries = 0; !g_stop.load(); ++tries) {
-        error = install_hooks();
+        error = install_once();
         if (error.empty()) {
             g_log("logo: your picture is ready (%zu bytes); the game will get it when it loads the logo", g_picture.size());
             return;
@@ -458,6 +522,131 @@ std::vector<uint8_t> custom_logo_encode(const std::wstring& image_path, std::str
     return tiled;
 }
 
+namespace {
+
+// The index at the start of ttdb_ui.ttpf ("RDS5", GTA VI 1.0.2.1):
+//   +0x04 u32 n1; +0x18 n1 blocks of 8 bytes: {u32 file offset / 0x100 (low 24 bits) | flags << 24,
+//         u32 first 16 KiB chunk (low 16 bits, counting on past 0xFFFF) | size << 16}
+//   then "ETPF", +0x08 u32 n2, +0x10 n2 textures of 16 bytes {u64 description (size, format),
+//         u64 chunk * 4 + ... (low 20 bits; flags above)}, then the n2 textures' 64-bit ids, sorted.
+// A texture's id is what a wheel station's UI record names as its logo.
+uint32_t rd32le(const std::vector<uint8_t>& d, size_t o) { uint32_t v; std::memcpy(&v, &d[o], 4); return v; }
+uint64_t rd64le(const std::vector<uint8_t>& d, size_t o) { uint64_t v; std::memcpy(&v, &d[o], 8); return v; }
+
+bool parse_pack(const std::wstring& path, std::vector<LogoSpare>& out, std::string& error)
+{
+    std::ifstream f(path, std::ios::binary);
+    if (!f) { error = "cannot open the interface pack"; return false; }
+    std::vector<uint8_t> d(0x100000);
+    f.read(reinterpret_cast<char*>(d.data()), (std::streamsize)d.size());
+    d.resize((size_t)f.gcount());
+    if (d.size() < 0x100 || std::memcmp(d.data(), "RDS5", 4) != 0) { error = "not an RDS5 pack"; return false; }
+    const uint32_t n1 = rd32le(d, 4);
+    const size_t t1_end = 0x18 + size_t(n1) * 8;
+    if (!n1 || t1_end + 0x1010 > d.size()) { error = "pack index too large"; return false; }
+    size_t etpf = t1_end;
+    while (etpf < t1_end + 0x1000 && std::memcmp(&d[etpf], "ETPF", 4) != 0) etpf += 4;
+    if (std::memcmp(&d[etpf], "ETPF", 4) != 0) { error = "no texture table in the pack"; return false; }
+    const uint32_t n2 = rd32le(d, etpf + 8);
+    const size_t ents = etpf + 0x10, ids = ents + size_t(n2) * 16;
+    if (!n2 || ids + size_t(n2) * 8 > d.size()) { error = "texture table too large"; return false; }
+    std::vector<uint64_t> chunk(n1), offset(n1);
+    uint64_t base = 0;
+    uint32_t prev = 0;
+    for (uint32_t i = 0; i < n1; ++i) {
+        const uint32_t a = rd32le(d, 0x18 + 8 * i), b = rd32le(d, 0x18 + 8 * i + 4);
+        const uint32_t lo = b & 0xFFFF;
+        if (i && lo < prev) base += 0x10000;
+        prev = lo;
+        chunk[i] = base + lo;
+        offset[i] = uint64_t(a & 0xFFFFFF) * 0x100;
+    }
+    auto locate = [&](uint64_t a) -> uint64_t {
+        const uint64_t c = (a & 0xFFFFF) >> 2;
+        const auto it = std::lower_bound(chunk.begin(), chunk.end() - 1, c);
+        return it != chunk.end() - 1 && *it == c ? offset[size_t(it - chunk.begin())] : 0;
+    };
+    // The logo's own description picks the textures that can hold a logo picture.
+    uint64_t want = 0;
+    for (uint32_t k = 0; k < n2 && !want; ++k)
+        if (locate(rd64le(d, ents + 16 * k + 8)) == kLogoOffset) want = rd64le(d, ents + 16 * k);
+    if (!want) { error = "the logo was not found in the pack (another game version?)"; return false; }
+    out.clear();
+    for (uint32_t k = 0; k < n2; ++k) {
+        if (rd64le(d, ents + 16 * k) != want) continue;
+        const uint64_t off = locate(rd64le(d, ents + 16 * k + 8));
+        if (off && off != kLogoOffset) out.push_back({rd64le(d, ids + 8 * k), off});
+    }
+    return true;
+}
+
+std::vector<std::wstring> pack_candidates()
+{
+    std::vector<std::wstring> c;
+    {
+        std::lock_guard<std::mutex> lock(g_pack_mutex);
+        c = g_pack_paths;
+    }
+    // Vodka: game-dir.txt next to the runner names the game folder.
+    wchar_t exe[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    if (n && n < MAX_PATH) {
+        std::wstring dir(exe, n);
+        dir.resize(dir.find_last_of(L"\\/") + 1);
+        std::ifstream g(dir + L"game-dir.txt");
+        std::string line;
+        if (g && std::getline(g, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+            if (!line.empty()) c.push_back(std::wstring(line.begin(), line.end()) + L"\\data\\ttdb\\ui\\ttdb_ui.ttpf");
+        }
+    }
+    return c;
+}
+
+} // namespace
+
+std::vector<LogoSpare> custom_logo_spares(std::string& error)
+{
+    static std::vector<LogoSpare> cached;
+    if (!cached.empty()) return cached;
+    std::string why = "the game's interface pack was not found";
+    for (const auto& path : pack_candidates()) {
+        std::vector<LogoSpare> s;
+        std::string e;
+        if (parse_pack(path, s, e) && !s.empty()) { cached = std::move(s); return cached; }
+        why = e;
+    }
+    error = why;
+    return {};
+}
+
+std::string custom_logo_hooks(LogFn log)
+{
+    if (!g_log) g_log = log;
+    return install_once();
+}
+
+bool custom_logo_claim(uint64_t offset, const std::vector<uint8_t>& picture)
+{
+    if (picture.size() != kTexBytes) return false;
+    const int n = g_nclaims.load();
+    for (int i = 0; i < n; ++i)
+        if (g_claims[i].offset.load() == offset) return false;   // taken: the game may have it already
+    if (n >= kMaxClaims) return false;
+    g_claims[n].picture = picture;
+    g_claims[n].offset.store(offset, std::memory_order_release);
+    g_nclaims.store(n + 1, std::memory_order_release);
+    return true;
+}
+
+int custom_logo_reads(uint64_t offset)
+{
+    const int n = g_nclaims.load();
+    for (int i = 0; i < n; ++i)
+        if (g_claims[i].offset.load() == offset) return g_claims[i].reads.load();
+    return -1;
+}
+
 bool custom_logo_start(LogFn log, const std::wstring& image_path)
 {
     if (g_thread.joinable()) return false;
@@ -471,7 +660,9 @@ void custom_logo_stop()
 {
     g_stop = true;
     if (g_thread.joinable()) g_thread.join();
+    std::lock_guard<std::mutex> lock(g_install_mutex);
     remove_hooks();
+    g_installed = false;
 }
 
 } // namespace fm

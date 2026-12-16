@@ -375,6 +375,42 @@ void wheel_keep_genre(LogFn L)
     }
 }
 
+bool wheel_set_station_logo(uint32_t hash, uint64_t texture)
+{
+    if (!g_obj) return false;
+    const uintptr_t tab = (uintptr_t)rq(g_obj + O_TAB);
+    uint16_t cnt = 0;
+    rd(g_obj + O_TAB_CNT, &cnt, 2);
+    if (!tab || !cnt || cnt > 200) return false;
+    for (uint16_t i = 0; i < cnt; ++i)
+        if (rd32(tab + i * 0x18u) == hash) return wr(tab + i * 0x18u + 8, &texture, 8);
+    return false;
+}
+
+uint64_t wheel_station_logo(uint32_t hash)
+{
+    if (!g_obj) return 0;
+    const uintptr_t tab = (uintptr_t)rq(g_obj + O_TAB);
+    uint16_t cnt = 0;
+    rd(g_obj + O_TAB_CNT, &cnt, 2);
+    if (!tab || !cnt || cnt > 200) return 0;
+    for (uint16_t i = 0; i < cnt; ++i)
+        if (rd32(tab + i * 0x18u) == hash) return rq(tab + i * 0x18u + 8);
+    return 0;
+}
+
+std::vector<uint64_t> wheel_ui_logos()
+{
+    std::vector<uint64_t> out;
+    if (!g_obj) return out;
+    const uintptr_t tab = (uintptr_t)rq(g_obj + O_TAB);
+    uint16_t cnt = 0;
+    rd(g_obj + O_TAB_CNT, &cnt, 2);
+    if (!tab || !cnt || cnt > 200) return out;
+    for (uint16_t i = 0; i < cnt; ++i) out.push_back(rq(tab + i * 0x18u + 8));
+    return out;
+}
+
 void wheel_set_icon_slot(int slot) { g_icon_slot = slot; }
 void wheel_set_silence(bool on) { g_silence = on; }
 void wheel_set_custom_hidden(bool hidden) { g_custom_hidden = hidden; }

@@ -177,6 +177,10 @@ starred songs, your music folder, the streaming apps); its next source button
 skips the playlists. To have only the playlist stations, turn off Custom with
 playlists (playlist_custom=0).
 
+Each Subsonic and Plex playlist station shows the playlist's cover on the
+wheel (Playlist covers, playlist_covers=1). A new cover appears the next time
+the wheel opens.
+
 Playlist stations (playlist_slots, 1 to 8, default 8) sets how many stations
 the wheel gets. With more playlists than stations, tune a playlist station and
 press next source (or previous source): the station moves to the next playlist

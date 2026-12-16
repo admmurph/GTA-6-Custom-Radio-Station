@@ -277,6 +277,7 @@ std::vector<YtTrack> library_tracks()
 }
 
 struct Playlist { std::string name, key; };
+std::map<std::string, std::string> g_covers;   // playlist ratingKey -> its picture's path (under g_mu)
 
 std::vector<Playlist> playlists()
 {
@@ -285,8 +286,16 @@ std::vector<Playlist> playlists()
     const Json* mc = nullptr;
     if (!get_json("/playlists?playlistType=audio", root, mc)) return out;
     if (const Json* md = mc->get("Metadata"); md && md->kind == Json::Arr)
-        for (const Json& m : md->arr)
-            if (m.kind == Json::Obj && !text(m, "ratingKey").empty()) out.push_back({m.s("title"), text(m, "ratingKey")});
+        for (const Json& m : md->arr) {
+            if (m.kind != Json::Obj || text(m, "ratingKey").empty()) continue;
+            out.push_back({m.s("title"), text(m, "ratingKey")});
+            std::string art = m.s("thumb");
+            if (art.empty()) art = m.s("composite");
+            if (!art.empty() && art[0] == '/') {
+                std::lock_guard<std::mutex> lk(g_mu);
+                g_covers[out.back().key] = art;
+            }
+        }
     return out;
 }
 
@@ -436,6 +445,21 @@ void plex_stop()
     g_cv.notify_all();
     if (g_lister.joinable()) g_lister.join();
     if (g_loader.joinable()) g_loader.join();
+}
+
+bool plex_cover(const std::string& key, const std::wstring& file)
+{
+    std::string art;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        const auto it = g_covers.find(key);
+        if (it == g_covers.end()) return false;
+        art = it->second;
+    }
+    if (g_quit) return false;
+    return http_get(url_for("/photo/:/transcode?width=256&height=256&minSize=1&upscale=1&url=" + url_encode(art)),
+                    nullptr, file) == 200 ||
+           http_get(url_for(art), nullptr, file) == 200;
 }
 
 bool plex_cached(const std::string& id, std::wstring& path)

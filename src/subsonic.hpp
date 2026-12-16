@@ -39,6 +39,9 @@ bool subsonic_downloading(const std::string& id);                  // being down
 bool subsonic_failed(const std::string& id);                       // its download failed
 void subsonic_prefetch(const std::vector<std::string>& ids);       // queue songs for download
 void subsonic_fetch_now(const std::string& id);                    // download this one first
+// A playlist's cover picture (key as on_list gave it) downloaded into `file`; false when the playlist
+// has none or the download failed. Blocks; not on the game thread.
+bool subsonic_cover(const std::string& key, const std::wstring& file);
 
 // For tests: the file extension the mod plays a song as, from the server's suffix and content type
 // (empty = have the server convert it to MP3), and the extension of downloaded bytes by their content
